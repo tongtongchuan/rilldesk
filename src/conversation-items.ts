@@ -5,6 +5,8 @@ import { asyncQuestions, type Question } from "./questions";
 export const activityLabels = {
   inProgress: "进行中",
   completed: "已完成",
+  approved: "已批准",
+  timedOut: "审批超时",
   failed: "失败",
   declined: "已拒绝",
   interrupted: "已停止",
@@ -70,7 +72,13 @@ function jsonText(value: unknown): string {
 
 export function fileChanges(value: unknown): FileChange[] {
   if (!Array.isArray(value)) return [];
-  return value.map(object).map(({ path, diff }) => ({ path: string(path), diff: string(diff) }));
+  return value.map(object).map(({ path, diff, kind }) => {
+    const type = object(kind).type;
+    return {
+      path: string(path), diff: string(diff),
+      kind: type === "add" || type === "delete" || type === "update" ? type : undefined,
+    };
+  });
 }
 
 export function planProgress(turnId: string, params: JsonObject): PlanProgress | null {
@@ -79,6 +87,28 @@ export function planProgress(turnId: string, params: JsonObject): PlanProgress |
     .filter(({ text }) => text) : [];
   if (!steps.length) return null;
   return { id: "plan-progress:" + turnId, turnId, kind: "planProgress", status: "inProgress", explanation: string(params.explanation), steps };
+}
+
+export function automaticReview(params: JsonObject, completed: boolean): ToolEntry | null {
+  const reviewId = string(params.reviewId);
+  if (!reviewId) return null;
+  const review = object(params.review);
+  const action = object(params.action);
+  const target = [action.server, action.toolTitle ?? action.toolName].map(string).filter(Boolean).join(" / ");
+  const files = Array.isArray(action.files) ? action.files.map(string).filter(Boolean).join(", ") : "";
+  const result = review.status === "denied" ? "declined"
+    : review.status === "aborted" ? "interrupted" : review.status;
+  return {
+    id: "auto-review:" + reviewId,
+    turnId: string(params.turnId),
+    kind: "tool",
+    label: "自动审批",
+    text: string(action.command) || string(action.program) || string(action.target)
+      || target || files || (action.type === "requestPermissions" ? "额外权限" : ""),
+    cwd: string(action.cwd),
+    output: string(review.rationale),
+    status: status(result, completed ? "completed" : "inProgress"),
+  };
 }
 
 export function entryFrom(item: JsonObject, turnId: string, phase: Turn["status"]): Entry | null {

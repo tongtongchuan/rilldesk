@@ -71,7 +71,7 @@
       {#each entry.changes ?? [] as change}
         <details class="file-entry">
           <summary><code>{change.path || "未命名文件"}</code></summary>
-          {#if change.diff}<DiffView diff={change.diff} />{/if}
+          {#if change.diff}<DiffView diff={change.diff} kind={change.kind} />{/if}
         </details>
       {/each}
     </div>

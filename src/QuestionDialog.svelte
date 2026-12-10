@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { Answer, Question } from "./questions";
 
   let {
@@ -11,9 +12,10 @@
     onanswer: (answers: Answer[]) => void;
   } = $props();
 
+  type QuestionDraft = { choice: number | "other" | null; text: string };
   let dialog = $state<HTMLDialogElement>();
-  let selections = $state<number[]>([]);
-  let drafts = $state<string[]>([]);
+  let drafts = $state<Record<string, QuestionDraft>>(untrack(() =>
+    Object.fromEntries(questions.map(({ id }) => [id, { choice: null, text: "" }]))));
 
   $effect(() => {
     if (open && dialog && !dialog.open) dialog.showModal();
@@ -23,9 +25,10 @@
   function submit(event: SubmitEvent) {
     event.preventDefault();
     if (sending) return;
-    const answers = questions.map((question, index) => {
-      const option = question.options[selections[index]]?.label;
-      return option ? { option } : { text: drafts[index]?.trim() };
+    const answers = questions.map((question) => {
+      const { choice, text } = drafts[question.id];
+      if (typeof choice === "number") return { option: question.options[choice]?.label };
+      return { text: choice === "other" || !question.options.length ? text.trim() : undefined };
     });
     if (answers.some((answer) => !answer.option && !answer.text)) return;
     onanswer(answers);
@@ -41,7 +44,8 @@
   <form aria-labelledby="question-title" onsubmit={submit}>
     {#each questions as question, index (question.id)}
       {@const name = "question-" + index}
-      {@const freeText = !question.options.length || selections[index] === question.options.length}
+      {@const draft = drafts[question.id]}
+      {@const freeText = !question.options.length || draft.choice === "other"}
       <fieldset class="question-fields" disabled={sending}>
         <legend>
           {#if question.header && question.header !== question.title}<small>{question.header}</small>{/if}
@@ -49,25 +53,25 @@
         </legend>
         {#each question.options as option, optionIndex}
           <label class="question-option">
-            <input type="radio" {name} value={optionIndex} checked={selections[index] === optionIndex} required
-              onchange={() => { selections[index] = optionIndex; }} />
+            <input type="radio" {name} value={optionIndex} checked={draft.choice === optionIndex} required
+              onchange={() => { draft.choice = optionIndex; }} />
             <span>{option.label}{#if option.description}<small>{option.description}</small>{/if}</span>
           </label>
         {/each}
         {#if question.allowOther && question.options.length}
           <label class="question-option">
-            <input type="radio" {name} value={question.options.length}
-              checked={selections[index] === question.options.length} required
-              onchange={() => { selections[index] = question.options.length; }} />
+            <input type="radio" {name} value="other"
+              checked={draft.choice === "other"} required
+              onchange={() => { draft.choice = "other"; }} />
             <span>填写其他答案</span>
           </label>
         {/if}
         {#if freeText}
           <label class="question-answer" for={name + "-answer"}>你的回答</label>
           {#if question.secret}
-            <input id={name + "-answer"} type="password" autocomplete="off" required bind:value={drafts[index]} />
+            <input id={name + "-answer"} type="password" autocomplete="off" required bind:value={draft.text} />
           {:else}
-            <textarea id={name + "-answer"} rows="2" required bind:value={drafts[index]}></textarea>
+            <textarea id={name + "-answer"} rows="2" required bind:value={draft.text}></textarea>
           {/if}
         {/if}
       </fieldset>

@@ -14,12 +14,15 @@
   } from "./codex";
   import { providerPresets, type ProviderPreset } from "./provider-presets";
 
-  import { entryFrom, fileChanges, planProgress, type Entry, type MessageEntry } from "./conversation-items";
+  import { approvalRequest, approvalResponse, type Approval } from "./approval-requests";
+  import { automaticReview, entryFrom, fileChanges, planProgress, type Entry, type MessageEntry } from "./conversation-items";
   import { diffLines, splitDiff } from "./diffs";
   import { toolQuestions, type Answer, type Question, type QuestionRequest } from "./questions";
-  import { effectiveSettings, sessionPermissions, type Preferences, type WorkspaceConfig } from "./workspace-config";
+  import {
+    effectiveSettings, resolveSetting, sessionSettingRows, type Preferences, type WorkspaceConfig,
+  } from "./workspace-config";
 
-  type WorkspaceActivity = { draft: string; threadId: string };
+  type WorkspaceActivity = { draft: string; threadId: string | null };
   type SavedSettings = {
     binary: string;
     workspace: string;
@@ -27,23 +30,9 @@
     activity: Record<string, WorkspaceActivity>;
   };
 
-  type Approval = {
-    key: number;
-    id: RequestId;
-    turnId: string;
-    label: string;
-    detail: string;
-    cwd: string;
-    reason: string;
-    status: "pending" | "accepted" | "declined" | "cancelled" | "closed";
-    sending: boolean;
-    canAccept: boolean;
-    declineDecision: "decline" | "cancel";
-  };
-
   type ActiveQuestion =
-    | { kind: "tool"; request: QuestionRequest; questions: Question[] }
-    | { kind: "message"; itemId: string; questions: Question[] };
+    | { kind: "tool"; id: RequestId; turnId: string; questions: Question[] }
+    | { kind: "message"; id: string; questions: Question[] };
 
   type ProviderForm = {
     original?: Provider;
@@ -73,6 +62,14 @@
   }
 
   const saved = loadSettings();
+
+  function savedThreadId(path: string): string | null {
+    if (!path) return "";
+    const id = saved.activity[path]?.threadId;
+    if (typeof id === "string") return id;
+    // An older preferences record has never stored an explicit session choice.
+    return id === null || path === saved.workspace || Object.hasOwn(saved.workspaces, path) ? null : "";
+  }
   let binary = $state(saved.binary);
   let workspace = $state(saved.workspace);
   let prefs = $state<Preferences>({ ...defaults, ...saved.workspaces[""], ...saved.workspaces[saved.workspace] });
@@ -102,13 +99,13 @@
   let sessionMode: Preferences["mode"] = "default";
   let attachedThreadId = $state("");
   let openingThreadId = "";
-  let rememberedThreadId = $state(string(saved.activity[saved.workspace]?.threadId));
+  let rememberedThreadId = $state(savedThreadId(saved.workspace));
   let historyCursor = $state<string | null>(null);
   let loadingHistory = $state(false);
   let historyRequest = 0;
   let switching = $state(false);
   let timeline = $state<Entry[]>([]);
-  let approvals = $state<Approval[]>([]);
+  let approvals = $state<Array<Approval & { key: number }>>([]);
   let approvalKey = 0;
   let questionRequests = $state<QuestionRequest[]>([]);
   let activeQuestion = $state<ActiveQuestion | null>(null);
@@ -116,8 +113,7 @@
   let questionSending = $state(false);
   let questionError = $state("");
   let submittedQuestionId = $state("");
-  let currentTurn = $state("");
-  let turnStartedAt = $state<number | null>(null);
+  let activeTurn = $state<{ id: string; startedAt: number } | null>(null);
   let lastTurnStatus = $state<Turn["status"] | null>(null);
   let turnEvents = 0;
   let submitting = $state(false);
@@ -128,7 +124,8 @@
   let followOutput = true;
   let scrollFrame = 0;
 
-  const busy = $derived(submitting || switching || Boolean(currentTurn));
+  const currentTurn = $derived(activeTurn?.id ?? "");
+  const busy = $derived(submitting || switching || Boolean(activeTurn));
   const waitingForQuestion = $derived(Boolean(currentTurn)
     && questionRequests.some(({ blocking, turnId }) => blocking && turnId === currentTurn));
   const waitingForApproval = $derived(Boolean(currentTurn)
@@ -153,30 +150,31 @@
     if (lastTurnStatus === "interrupted") return "本轮已停止";
     return lastTurnStatus === "failed" ? "本轮失败" : "";
   });
-  const threadReady = $derived(!rememberedThreadId || rememberedThreadId === attachedThreadId);
-  const providerId = $derived(prefs.providerId || string(config?.config.model_provider) || defaultProviderId);
+  const threadReady = $derived(rememberedThreadId !== null && (!rememberedThreadId || rememberedThreadId === attachedThreadId));
+  const providerSelection = $derived(resolveSetting(config, "model_provider", prefs.providerId, defaultProviderId));
+  const providerId = $derived(providerSelection.value);
   const selectedProvider = $derived(providers.find((provider) => provider.id === providerId));
   const catalogDefault = $derived(models.find((model) => model.isDefault));
-  const configuredModel = $derived(
-    prefs.model.trim() || string(config?.config.model) || catalogDefault?.model || "",
-  );
+  const modelSelection = $derived(resolveSetting(config, "model", prefs.model.trim(), catalogDefault?.model));
+  const configuredModel = $derived(modelSelection.value);
   const selectedModel = $derived(models.find((model) => model.model === configuredModel));
   const effortOptions = $derived(
     selectedModel?.supportedReasoningEfforts.map(({ reasoningEffort }) => reasoningEffort) ?? [],
   );
-  const workspaceSettings = $derived(effectiveSettings(
-    prefs, config, Object.fromEntries(providers.map(({ id, name }) => [id, name])),
-    defaultProviderId, catalogDefault?.model ?? "", selectedModel?.defaultReasoningEffort ?? "",
-  ));
-  const confirmedSettings = $derived(sessionPermissions(
+  const workspaceSettings = $derived(effectiveSettings(prefs, config, {
+    provider: providerSelection, model: modelSelection, providerName: selectedProvider?.name,
+    defaultEffort: selectedModel?.defaultReasoningEffort,
+  }));
+  const confirmedSettings = $derived(sessionSettingRows(
     sessionSettings.sandbox, sessionSettings.approvalPolicy, sessionSettings.reasoningEffort,
   ));
   const diffFiles = $derived.by(() => {
     const live = splitDiff(turnDiff);
-    const recorded = timeline.flatMap((item) => item.kind === "tool" ? item.changes ?? [] : []);
-    const files = live.length ? live : recorded.filter(({ diff }) => diff);
+    const recorded = timeline.flatMap((item) =>
+      item.kind === "tool" && item.status === "completed" ? item.changes ?? [] : []);
+    const files = live.length ? live : recorded.filter(({ path, diff }) => path || diff);
     return files.map((file) => {
-      const lines = diffLines(file.diff);
+      const lines = diffLines(file.diff, file.kind);
       return {
         ...file,
         added: lines.filter(({ kind }) => kind === "added").length,
@@ -249,8 +247,7 @@
         connection = null;
         attachedThreadId = "";
         finishActivities(currentTurn, "interrupted");
-        currentTurn = "";
-        turnStartedAt = null;
+        activeTurn = null;
         endPendingReviews();
         interrupting = false;
         failure = reason;
@@ -262,8 +259,7 @@
       await Promise.all([
         refreshProviders().catch((error) => { failure = errorMessage(error); }),
         refreshWorkspaceConfig(),
-        refreshThreads(),
-        restoreWorkspaceThread(),
+        refreshWorkspaceThreads(),
       ]);
       await refreshModels();
     } catch (error) {
@@ -289,12 +285,18 @@
     configError = "";
     if (!connection || !currentClient || !cwd) return;
     try {
-      const response = await currentClient.request<WorkspaceConfig>("config/read", { cwd, includeLayers: false });
+      const [response, requirements] = await Promise.all([
+        currentClient.request<WorkspaceConfig>("config/read", { cwd, includeLayers: false }),
+        currentClient.request<{ requirements: { allowedApprovalPolicies?: unknown[] | null } | null }>(
+          "configRequirements/read",
+        ).catch(() => undefined),
+      ]);
       if (configRequest === request && workspace === cwd && client === currentClient) {
-        const { model_provider, model, model_reasoning_effort, sandbox_mode, default_permissions, approval_policy } = response.config;
+        const { model_provider, model, model_reasoning_effort, sandbox_mode, default_permissions, approval_policy, projects } = response.config;
         config = {
-          config: { model_provider, model, model_reasoning_effort, sandbox_mode, default_permissions, approval_policy },
+          cwd, config: { model_provider, model, model_reasoning_effort, sandbox_mode, default_permissions, approval_policy, projects },
           origins: response.origins,
+          approvalRequirements: requirements ? requirements.requirements?.allowedApprovalPolicies ?? null : undefined,
         };
       }
     } catch (error) {
@@ -353,6 +355,7 @@
       const existing = new Set(threads.map(({ id }) => id));
       threads = cursor ? [...threads, ...result.data.filter(({ id }) => !existing.has(id))] : result.data;
       threadsCursor = result.nextCursor;
+      return result.data;
     } catch (error) {
       if (workspace === cwd && client === connectionAtRequest) failure = errorMessage(error);
     }
@@ -368,16 +371,15 @@
       workspace = path;
       prefs = { ...defaults, ...saved.workspaces[""], ...saved.workspaces[path] };
       prompt = string(saved.activity[path]?.draft);
-      rememberedThreadId = string(saved.activity[path]?.threadId);
+      rememberedThreadId = savedThreadId(path);
       threads = [];
       threadsCursor = null;
       config = null;
       models = [];
       failure = "";
       await Promise.all([
-        refreshThreads(),
+        refreshWorkspaceThreads(),
         refreshWorkspaceConfig().then(refreshModels),
-        restoreWorkspaceThread(),
       ]);
     } catch (error) {
       failure = errorMessage(error);
@@ -396,8 +398,7 @@
     submittedQuestionId = "";
     approvals = [];
     endPendingReviews();
-    currentTurn = "";
-    turnStartedAt = null;
+    activeTurn = null;
     lastTurnStatus = null;
     interrupting = false;
     turnDiff = "";
@@ -427,8 +428,16 @@
     rememberedThreadId = session.thread.id;
   }
 
-  async function restoreWorkspaceThread() {
-    if (rememberedThreadId) await resumeThread(rememberedThreadId);
+  async function refreshWorkspaceThreads() {
+    const cwd = workspace;
+    const currentClient = client;
+    const listing = refreshThreads();
+    if (rememberedThreadId === null) {
+      const sessions = await listing;
+      if (cwd !== workspace || currentClient !== client || !connection) return;
+      if (rememberedThreadId === null && sessions) rememberedThreadId = sessions[0]?.id ?? "";
+    }
+    await Promise.all([listing, rememberedThreadId ? resumeThread(rememberedThreadId) : undefined]);
   }
 
   async function resumeThread(id: string) {
@@ -490,8 +499,7 @@
         if (first === 0) historyCursor = history.nextCursor;
         if (eventsBeforeRequest === turnEvents && !currentTurn) {
           if (restoredTurn) {
-            currentTurn = restoredTurn.id;
-            turnStartedAt = turnStartTime(restoredTurn.startedAt);
+            startTurnActivity(restoredTurn.id, restoredTurn.startedAt);
           } else {
             const latestStatus = history.data[0]?.status;
             lastTurnStatus = latestStatus === "inProgress" ? "interrupted" : latestStatus ?? null;
@@ -539,8 +547,7 @@
       const eventsBeforeSend = turnEvents;
       const { turn } = await currentClient.request<{ turn: Turn }>("turn/start", params);
       if (client === currentClient && connection && eventsBeforeSend === turnEvents && turn?.status === "inProgress") {
-        currentTurn = turn.id;
-        turnStartedAt = turnStartTime(turn.startedAt);
+        startTurnActivity(turn.id, turn.startedAt);
       }
       sessionMode = mode;
       if (answer === undefined && prompt === draft) prompt = "";
@@ -564,8 +571,12 @@
     }
   }
 
-  function turnStartTime(startedAt: unknown) {
-    return typeof startedAt === "number" && startedAt > 0 ? startedAt * 1000 : Date.now();
+  function startTurnActivity(id: string, startedAt: unknown) {
+    if (id) {
+      const time = typeof startedAt === "number" && startedAt > 0 ? startedAt * 1000 : Date.now();
+      activeTurn = { id, startedAt: time };
+      lastTurnStatus = null;
+    }
   }
 
   function finishActivities(turnId: string, status: "interrupted" | "ended") {
@@ -608,54 +619,43 @@
       if (turnId === undefined || (approval.turnId === turnId && !approval.sending)) approval.status = "closed";
     }
     questionRequests = questionRequests.filter((request) => turnId !== undefined && request.turnId !== turnId);
-    if (turnId === undefined || (activeQuestion?.kind === "tool" && activeQuestion.request.turnId === turnId)) {
+    if (turnId === undefined || (activeQuestion?.kind === "tool" && activeQuestion.turnId === turnId)) {
       closeQuestion();
     }
+  }
+
+  function receiveRequest(method: string, id: RequestId, params: JsonObject) {
+    if (method === "item/tool/requestUserInput") {
+      const questions = toolQuestions(params.questions);
+      if (!questions.length) return false;
+      const request = { id, turnId: string(params.turnId), blocking: params.isBlocking !== false, questions };
+      questionRequests.push(request);
+      if (request.blocking && !questionOpen && !settingsDialog?.open && !diffDialog?.open) {
+        openToolQuestion(request);
+      }
+      return true;
+    }
+
+    const approval = approvalRequest(method, id, params);
+    if (!approval) return false;
+    approvals.push({ ...approval, key: ++approvalKey });
+    scrollToEnd();
+    return true;
   }
 
   function receive({ method, params, id }: ServerEvent) {
     const threadId = string(params.threadId);
     const forCurrentThread = Boolean(threadId && (threadId === attachedThreadId || threadId === openingThreadId));
     if (id !== undefined) {
-      if (forCurrentThread && method === "item/tool/requestUserInput") {
-        const questions = toolQuestions(params.questions);
-        if (questions.length) {
-          const request = { id, turnId: string(params.turnId), blocking: params.isBlocking !== false, questions };
-          questionRequests.push(request);
-          if (request.blocking && !questionOpen && !settingsDialog?.open && !diffDialog?.open) {
-            openToolQuestion(request);
-          }
-          return;
-        }
-      }
-      const command = method === "item/commandExecution/requestApproval";
-      const files = method === "item/fileChange/requestApproval";
-      if (!forCurrentThread || (!command && !files)) {
-        void client?.rejectRequest(id).catch(() => {});
-        return;
-      }
-      const host = string(object(params.networkApprovalContext).host);
-      const detail = host || string(params.command) || string(params.grantRoot);
-      const decisions = command && Array.isArray(params.availableDecisions) ? params.availableDecisions : null;
-      approvals.push({
-        key: ++approvalKey, id, turnId: string(params.turnId),
-        label: host ? "批准网络访问" : command ? "批准命令" : "批准文件修改",
-        detail, reason: string(params.reason), cwd: string(params.cwd), status: "pending", sending: false,
-        canAccept: decisions?.includes("accept") ?? true,
-        declineDecision: decisions && !decisions.includes("decline") && decisions.includes("cancel") ? "cancel" : "decline",
-      });
-      scrollToEnd();
+      if (!forCurrentThread || !receiveRequest(method, id, params)) void client?.rejectRequest(id).catch(() => {});
       return;
     }
     if (!forCurrentThread) return;
-    const turnId = string(params.turnId);
     switch (method) {
       case "turn/started": {
         const turn = object(params.turn);
         turnEvents++;
-        currentTurn = string(turn.id);
-        turnStartedAt = turnStartTime(turn.startedAt);
-        lastTurnStatus = null;
+        startTurnActivity(string(turn.id), turn.startedAt);
         break;
       }
       case "turn/completed": {
@@ -663,8 +663,7 @@
         const turn = object(params.turn);
         const completedId = string(turn.id);
         if (completedId === currentTurn || !currentTurn) {
-          currentTurn = "";
-          turnStartedAt = null;
+          activeTurn = null;
           interrupting = false;
           lastTurnStatus = turn.status === "failed" || turn.status === "interrupted" ? turn.status : "completed";
           if (turn.status === "failed") failure = string(object(turn.error).message) || "Codex 执行失败。";
@@ -674,10 +673,39 @@
         void refreshThreads();
         break;
       }
+      case "turn/plan/updated": {
+        const plan = planProgress(string(params.turnId) || currentTurn, params);
+        if (plan) storeEntry(plan);
+        break;
+      }
+      case "turn/diff/updated":
+        turnDiff = string(params.diff);
+        break;
+      case "serverRequest/resolved": {
+        const approval = approvals.find(({ id, status }) => id === params.requestId && status === "pending");
+        if (approval && !approval.sending) approval.status = "closed";
+        questionRequests = questionRequests.filter(({ id }) => id !== params.requestId);
+        if (activeQuestion?.kind === "tool" && activeQuestion.id === params.requestId) closeQuestion();
+        break;
+      }
+      default:
+        receiveActivity(method, params);
+    }
+  }
+
+  function receiveActivity(method: string, params: JsonObject) {
+    const turnId = string(params.turnId) || currentTurn;
+    switch (method) {
+      case "item/autoApprovalReview/started":
+      case "item/autoApprovalReview/completed": {
+        const review = automaticReview(params, method === "item/autoApprovalReview/completed");
+        if (review) storeEntry(review);
+        break;
+      }
       case "item/started":
       case "item/completed": {
         const item = entryFrom(
-          object(params.item), turnId || currentTurn, method === "item/started" ? "inProgress" : "completed",
+          object(params.item), turnId, method === "item/started" ? "inProgress" : "completed",
         );
         if (item) storeEntry(item);
         break;
@@ -693,7 +721,7 @@
           item.text += delta;
           scrollToEnd();
         } else if (!item) {
-          storeEntry({ id: itemId, turnId: turnId || currentTurn, kind, text: delta });
+          storeEntry({ id: itemId, turnId: turnId, kind, text: delta });
         }
         break;
       }
@@ -710,7 +738,7 @@
         } else if (!item) {
           const summary: string[] = [];
           summary[index] = delta;
-          storeEntry({ id: itemId, turnId: turnId || currentTurn, kind: "reasoning", status: "inProgress", summary });
+          storeEntry({ id: itemId, turnId: turnId, kind: "reasoning", status: "inProgress", summary });
         }
         break;
       }
@@ -726,21 +754,6 @@
         scrollToEnd();
         break;
       }
-      case "turn/plan/updated": {
-        const plan = planProgress(turnId || currentTurn, params);
-        if (plan) storeEntry(plan);
-        break;
-      }
-      case "turn/diff/updated":
-        turnDiff = string(params.diff);
-        break;
-      case "serverRequest/resolved": {
-        const approval = approvals.find(({ id, status }) => id === params.requestId && status === "pending");
-        if (approval && !approval.sending) approval.status = "closed";
-        questionRequests = questionRequests.filter(({ id }) => id !== params.requestId);
-        if (activeQuestion?.kind === "tool" && activeQuestion.request.id === params.requestId) closeQuestion();
-        break;
-      }
     }
   }
 
@@ -749,10 +762,9 @@
     if (!currentClient || approval.status !== "pending" || approval.sending) return;
     approval.sending = true;
     try {
-      await currentClient.respond(approval.id, { decision });
-      if (approval.status === "pending") {
-        approval.status = { accept: "accepted", decline: "declined", cancel: "cancelled" }[decision] as Approval["status"];
-      }
+      const response = approvalResponse(approval, decision);
+      await currentClient.respond(approval.id, response.result);
+      if (approval.status === "pending") approval.status = response.status;
     } catch (error) {
       failure = errorMessage(error);
       if (approval.turnId !== currentTurn) approval.status = "closed";
@@ -761,22 +773,23 @@
     }
   }
 
-  function openToolQuestion(request: QuestionRequest) {
+  function openQuestion(question: ActiveQuestion) {
     if (questionSending) return;
-    if (activeQuestion?.kind !== "tool" || activeQuestion.request.id !== request.id) {
-      activeQuestion = { kind: "tool", request, questions: request.questions };
+    if (activeQuestion?.kind !== question.kind || activeQuestion.id !== question.id) {
+      activeQuestion = question;
       questionError = "";
     }
     questionOpen = true;
   }
 
+  function openToolQuestion({ id, turnId, questions }: QuestionRequest) {
+    openQuestion({ kind: "tool", id, turnId, questions });
+  }
+
   function openMessageQuestion(entry: MessageEntry) {
-    if (questionSending || submittedQuestionId === entry.id || !entry.questions?.length) return;
-    if (activeQuestion?.kind !== "message" || activeQuestion.itemId !== entry.id) {
-      activeQuestion = { kind: "message", itemId: entry.id, questions: entry.questions };
-      questionError = "";
+    if (submittedQuestionId !== entry.id && entry.questions?.length) {
+      openQuestion({ kind: "message", id: entry.id, questions: entry.questions });
     }
-    questionOpen = true;
   }
 
   function closeQuestion() {
@@ -805,7 +818,12 @@
           });
           if (client !== currentClient || attachedThreadId !== threadId || storedThread.status?.type !== "idle"
             || (currentTurn && currentTurn !== expectedTurnId)) throw error;
-          currentTurn = "";
+          if (currentTurn === expectedTurnId) {
+            finishActivities(expectedTurnId, "ended");
+            endPendingReviews(expectedTurnId);
+            activeTurn = null;
+            interrupting = false;
+          }
         }
       }
     }
@@ -826,9 +844,9 @@
           if (text) values.push("user_note: " + text);
           return [id, { answers: values }];
         }));
-        await currentClient.respond(selection.request.id, { answers: response });
+        await currentClient.respond(selection.id, { answers: response });
         if (client === currentClient) {
-          const id = selection.request.id;
+          const id = selection.id;
           questionRequests = questionRequests.filter((request) => request.id !== id);
         }
       } else {
@@ -838,7 +856,7 @@
         const threadId = attachedThreadId;
         if (!threadId) return;
         await submitMessageAnswer(currentClient, threadId, message);
-        if (client === currentClient && attachedThreadId === threadId) submittedQuestionId = selection.itemId;
+        if (client === currentClient && attachedThreadId === threadId) submittedQuestionId = selection.id;
       }
       if (activeQuestion === selection) closeQuestion();
     } catch (error) {
@@ -1046,15 +1064,16 @@
                   </button>
                   {#if approval.canAccept}
                     <button type="button" class="primary" disabled={approval.sending}
-                      onclick={() => answerApproval(approval, "accept")}>批准一次</button>
+                      onclick={() => answerApproval(approval, "accept")}>{approval.permissions ? "批准本轮" : "批准一次"}</button>
                   {/if}
                 </div>
               </section>
             {:else}
               <details class="tool-entry">
                 <summary>{approval.label} <strong>{reviewStatuses[approval.status]}</strong>
-                  {#if approval.detail}<code>{approval.detail}</code>{/if}
+                  {#if approval.detail && !approval.permissions}<code>{approval.detail}</code>{/if}
                 </summary>
+                {#if approval.permissions}<pre>{approval.detail}</pre>{/if}
                 {#if approval.cwd}<p class="tool-cwd">工作目录 <code>{approval.cwd}</code></p>{/if}
                 {#if approval.reason}<p class="tool-cwd">{approval.reason}</p>{/if}
               </details>
@@ -1106,7 +1125,7 @@
                   <option value="plan">计划模式</option>
                 </select>
               </div>
-              <TurnStatus label={workLabel} startedAt={currentTurn ? turnStartedAt : null}
+              <TurnStatus label={workLabel} startedAt={activeTurn?.startedAt ?? null}
                 active={Boolean(workLabel && (submitting || switching || (currentTurn && !waitingForQuestion && !waitingForApproval)))} />
             </div>
             {#if currentTurn}
@@ -1302,7 +1321,7 @@
         </li>
       {/each}
     </ul>
-    <DiffView diff={selectedDiff.diff} />
+    <DiffView diff={selectedDiff.diff} kind={selectedDiff.kind} />
   {/if}
 </dialog>
 

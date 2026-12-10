@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { diffLines } from "./diffs";
+  import { diffLines, type FileChangeKind } from "./diffs";
 
-  let { diff }: { diff: string } = $props();
-  const lines = $derived(diffLines(diff));
+  let { diff, kind }: { diff: string; kind?: FileChangeKind } = $props();
+  const lines = $derived(diffLines(diff, kind));
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex (make the scrollable diff reachable by keyboard) -->

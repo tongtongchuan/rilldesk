@@ -9,8 +9,14 @@ export type Preferences = {
   mode: "default" | "plan";
 };
 
-export type WorkspaceConfig = { config: JsonObject; origins: Record<string, JsonObject> };
-type Setting = { label: string; value: string; source: string };
+export type WorkspaceConfig = {
+  config: JsonObject;
+  origins: Record<string, JsonObject>;
+  cwd?: string;
+  approvalRequirements?: unknown[] | null;
+};
+type SettingValue = { value: string; source: string };
+type Setting = SettingValue & { label: string };
 
 const sandboxLabels: Record<string, string> = {
   "read-only": "只读", readOnly: "只读",
@@ -45,34 +51,59 @@ function configSource(snapshot: WorkspaceConfig, key: string): string {
   }
 }
 
+export function resolveSetting(
+  snapshot: WorkspaceConfig | null, key: string, override: string, fallback = "",
+): SettingValue {
+  if (override) return { value: override, source: "RillDesk 工作区覆盖" };
+  const value = format(snapshot?.config[key]);
+  if (value && snapshot) return { value, source: configSource(snapshot, key) };
+  return { value: fallback, source: snapshot && fallback ? "Codex 默认" : "" };
+}
+
+function inheritedApproval(snapshot: WorkspaceConfig | null): SettingValue {
+  if (!snapshot?.cwd || snapshot.approvalRequirements === undefined) return { value: "", source: "" };
+  const projects = object(snapshot.config.projects);
+  const windows = /^[a-z]:[\\/]|^\\\\/i.test(snapshot.cwd);
+  const normalize = (path: string) => (windows ? path.replace(/\\/g, "/").toLowerCase() : path).replace(/\/+$/, "");
+  const cwd = normalize(snapshot.cwd);
+  const recorded = Object.entries(projects).find(([path]) => normalize(path) === cwd);
+  const explicitlyUntrusted = object(recorded?.[1]).trust_level === "untrusted";
+  // Codex may use a Git repository root when it has no exact cwd entry.
+  if (!recorded && Object.entries(projects).some(([path, project]) =>
+    cwd.startsWith(normalize(path) + "/") && object(project).trust_level === "untrusted")) {
+    return { value: "", source: "" };
+  }
+  const defaultPolicy = explicitlyUntrusted ? "untrusted" : "on-request";
+  const allowed = snapshot.approvalRequirements;
+  if (!allowed || allowed.includes(defaultPolicy)) return { value: defaultPolicy, source: "Codex 默认" };
+  if (allowed.length === 1) return { value: format(allowed[0]), source: "组织配置" };
+  return { value: "", source: "" };
+}
+
 export function effectiveSettings(
   prefs: Preferences,
   snapshot: WorkspaceConfig | null,
-  providerNames: Record<string, string>,
-  defaultProvider: string,
-  defaultModel: string,
-  defaultEffort: string,
+  modelSettings: { provider: SettingValue; model: SettingValue; providerName?: string; defaultEffort?: string },
 ): Setting[] {
-  const config = snapshot?.config;
-  function setting(label: string, override: string, key: string, fallback: string,
+  function row(label: string, setting: SettingValue, fallback: string,
     labels: Record<string, string> = {}): Setting {
-    if (override) return { label, value: format(override, labels), source: "RillDesk 工作区覆盖" };
-    const value = format(config?.[key], labels);
-    if (value && snapshot) return { label, value, source: configSource(snapshot, key) };
-    return { label, value: fallback, source: snapshot ? "Codex 默认" : "" };
+    return { label, value: format(setting.value, labels) || fallback, source: setting.source };
   }
+
+  const { provider, model, providerName, defaultEffort } = modelSettings;
+  const configuredApproval = resolveSetting(snapshot, "approval_policy", prefs.approval);
   return [
-    setting("供应商", prefs.providerId, "model_provider", format(defaultProvider, providerNames) || "按 Codex 默认", providerNames),
-    setting("模型", prefs.model.trim(), "model", defaultModel || "按供应商默认"),
-    setting("推理强度", prefs.effort, "model_reasoning_effort", defaultEffort || "按模型默认"),
-    prefs.sandbox || !string(config?.default_permissions)
-      ? setting("沙箱", prefs.sandbox, "sandbox_mode", "由 Codex 解析", sandboxLabels)
-      : setting("权限配置", "", "default_permissions", "由 Codex 解析"),
-    setting("命令审批", prefs.approval, "approval_policy", "由 Codex 解析", approvalLabels),
+    row("供应商", { ...provider, value: providerName ?? provider.value }, "按 Codex 默认"),
+    row("模型", model, "按供应商默认"),
+    row("推理强度", resolveSetting(snapshot, "model_reasoning_effort", prefs.effort, defaultEffort), "按模型默认"),
+    prefs.sandbox || !string(snapshot?.config.default_permissions)
+      ? row("沙箱", resolveSetting(snapshot, "sandbox_mode", prefs.sandbox), "由 Codex 解析", sandboxLabels)
+      : row("权限配置", resolveSetting(snapshot, "default_permissions", ""), "由 Codex 解析"),
+    row("命令审批", configuredApproval.value ? configuredApproval : inheritedApproval(snapshot), "由 Codex 解析", approvalLabels),
   ];
 }
 
-export function sessionPermissions(
+export function sessionSettingRows(
   sandbox: JsonObject | undefined, approval: unknown, reasoning: string | null | undefined,
 ) {
   return [

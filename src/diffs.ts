@@ -1,9 +1,15 @@
-export type FileChange = { path: string; diff: string };
+export type FileChangeKind = "add" | "delete" | "update";
+export type FileChange = { path: string; diff: string; kind?: FileChangeKind };
 export type DiffLine = { text: string; kind: "added" | "removed" | "context" };
 
-export function diffLines(diff: string): DiffLine[] {
+export function diffLines(diff: string, changeKind?: FileChangeKind): DiffLine[] {
+  if (!diff) return [];
+  const lines = diff.replace(/\n$/, "").split("\n");
+  if (changeKind === "add") return lines.map((text) => ({ text: "+" + text, kind: "added" }));
+  if (changeKind === "delete") return lines.map((text) => ({ text: "-" + text, kind: "removed" }));
+
   let inHunk = false;
-  return diff.replace(/\n$/, "").split("\n").map((text) => {
+  return lines.map((text) => {
     if (text.startsWith("diff --git ")) inHunk = false;
     if (text.startsWith("@@")) inHunk = true;
     const kind = inHunk && text.startsWith("+") ? "added"
