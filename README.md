@@ -4,24 +4,28 @@
 
 ## 运行
 
-安装 Rust、Node.js、本机 Codex CLI 和 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)。目前在 Linux x86-64 上用 Codex CLI `0.175.0` 验证过。
+安装 Rust、Node.js、pnpm（版本见 package.json）、本机 Codex CLI 和 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)。目前在 Linux x86-64 上用 Codex CLI `0.175.0` 验证过。
 
 ```bash
-npm ci
-npm run tauri dev
+pnpm install --frozen-lockfile
+pnpm tauri dev
 ```
 
 首次打开后选择工作区。设置里可以指定 `codex` 二进制路径，并为各工作区选择新会话的模型供应商、模型 ID、推理强度、沙箱和审批策略。使用 OpenAI 默认供应商时，可复用 `codex login` 的认证。
 
-添加和编辑自定义供应商时，「保存到 Codex 配置」会修改当前 Codex 配置。API Key 字段填写环境变量名，启动程序的环境需要包含对应变量。
+「工作区设置」显示新会话的生效设置和对应的 Codex 配置来源，也可查看当前会话返回的设置。RillDesk 会记住各工作区的最近会话和未发送草稿。用输入框旁的「计划模式」可以让 Codex 在需要确认时弹出问题，也可稍后再回答。回复支持 Markdown 和代码复制，「查看变更」可按文件审阅差异。
+
+在「添加供应商」中可选择 OpenRouter、Ollama 或 LM Studio 预设。预设会填入 Base URL 和适用的 API Key 环境变量名，保存前可以编辑。选择 Custom 可接入其他支持 OpenAI Responses API 的服务。
+
+添加和编辑供应商时，「保存到 Codex 配置」会修改当前 Codex 配置。API Key 字段填写环境变量名，启动程序的环境需要包含对应变量。
 
 ## 开发
 
 检查前端类型并构建可执行文件。
 
 ```bash
-npm run check
-npm run tauri build -- --no-bundle
+pnpm check
+pnpm tauri build --no-bundle
 ```
 
 Linux x86-64 的可执行文件位于 `src-tauri/target/release/rilldesk`。

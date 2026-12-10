@@ -2,44 +2,59 @@
   import { isTauri } from "@tauri-apps/api/core";
   import { open } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
+  import ActivityEntry from "./ActivityEntry.svelte";
+  import DiffView from "./DiffView.svelte";
+  import MarkdownMessage from "./MarkdownMessage.svelte";
+  import QuestionDialog from "./QuestionDialog.svelte";
+  import TurnStatus from "./TurnStatus.svelte";
   import {
-    CodexClient, errorMessage, object, string,
+    CodexClient, CodexResponseError, errorMessage, object, string,
     type Initialization, type JsonObject, type Model, type Page, type Provider,
     type Providers, type RequestId, type ServerEvent, type Thread, type ThreadSession, type Turn,
   } from "./codex";
+  import { providerPresets, type ProviderPreset } from "./provider-presets";
 
-  type Preferences = {
-    providerId: string;
-    model: string;
-    effort: string;
-    sandbox: "read-only" | "workspace-write";
-    approval: "on-request" | "";
-  };
+  import { entryFrom, fileChanges, planProgress, type Entry, type MessageEntry } from "./conversation-items";
+  import { diffLines, splitDiff } from "./diffs";
+  import { toolQuestions, type Answer, type Question, type QuestionRequest } from "./questions";
+  import { effectiveSettings, sessionPermissions, type Preferences, type WorkspaceConfig } from "./workspace-config";
 
+  type WorkspaceActivity = { draft: string; threadId: string };
   type SavedSettings = {
     binary: string;
     workspace: string;
     workspaces: Record<string, Preferences>;
+    activity: Record<string, WorkspaceActivity>;
   };
 
-  type Entry = {
-    id: string;
-    kind: "user" | "agent" | "command" | "files" | "plan";
-    text: string;
-    output?: string;
+  type Approval = {
+    key: number;
+    id: RequestId;
+    turnId: string;
+    label: string;
+    detail: string;
+    cwd: string;
+    reason: string;
+    status: "pending" | "accepted" | "declined" | "cancelled" | "closed";
+    sending: boolean;
+    canAccept: boolean;
+    declineDecision: "decline" | "cancel";
   };
 
-  type Approval = { id: RequestId; turnId: string; label: string; detail: string; reason: string };
+  type ActiveQuestion =
+    | { kind: "tool"; request: QuestionRequest; questions: Question[] }
+    | { kind: "message"; itemId: string; questions: Question[] };
 
   type ProviderForm = {
     original?: Provider;
+    preset: ProviderPreset | null;
     name: string;
     baseUrl: string;
     envKey: string;
   };
 
   const defaults: Preferences = {
-    providerId: "", model: "", effort: "", sandbox: "read-only", approval: "on-request",
+    providerId: "", model: "", effort: "", sandbox: "read-only", approval: "on-request", mode: "default",
   };
   const settingsKey = "rilldesk.settings.v1";
 
@@ -50,9 +65,10 @@
         binary: value?.binary || "codex",
         workspace: value?.workspace || "",
         workspaces: value?.workspaces || {},
+        activity: value?.activity || {},
       };
     } catch {
-      return { binary: "codex", workspace: "", workspaces: {} };
+      return { binary: "codex", workspace: "", workspaces: {}, activity: {} };
     }
   }
 
@@ -74,44 +90,130 @@
   let providers = $state<Provider[]>([]);
   let defaultProviderId = $state("");
   let models = $state<Model[]>([]);
+  let config = $state<WorkspaceConfig | null>(null);
+  let configError = $state("");
+  let configRequest = 0;
   let providerForm = $state<ProviderForm | null>(null);
   let savingProvider = $state(false);
   let threads = $state<Thread[]>([]);
   let threadsCursor = $state<string | null>(null);
   let thread = $state<Thread | null>(null);
+  let sessionSettings = $state<Pick<ThreadSession, "approvalPolicy" | "sandbox" | "reasoningEffort">>({});
+  let sessionMode: Preferences["mode"] = "default";
+  let attachedThreadId = $state("");
+  let openingThreadId = "";
+  let rememberedThreadId = $state(string(saved.activity[saved.workspace]?.threadId));
   let historyCursor = $state<string | null>(null);
   let loadingHistory = $state(false);
+  let historyRequest = 0;
   let switching = $state(false);
   let timeline = $state<Entry[]>([]);
   let approvals = $state<Approval[]>([]);
-  let answering = $state<RequestId[]>([]);
+  let approvalKey = 0;
+  let questionRequests = $state<QuestionRequest[]>([]);
+  let activeQuestion = $state<ActiveQuestion | null>(null);
+  let questionOpen = $state(false);
+  let questionSending = $state(false);
+  let questionError = $state("");
+  let submittedQuestionId = $state("");
   let currentTurn = $state("");
+  let turnStartedAt = $state<number | null>(null);
+  let lastTurnStatus = $state<Turn["status"] | null>(null);
+  let turnEvents = 0;
   let submitting = $state(false);
   let interrupting = $state(false);
   let turnDiff = $state("");
-  let prompt = $state("");
+  let diffIndex = $state(0);
+  let prompt = $state(string(saved.activity[saved.workspace]?.draft));
   let followOutput = true;
   let scrollFrame = 0;
 
   const busy = $derived(submitting || switching || Boolean(currentTurn));
-  const providerId = $derived(prefs.providerId || defaultProviderId);
+  const waitingForQuestion = $derived(Boolean(currentTurn)
+    && questionRequests.some(({ blocking, turnId }) => blocking && turnId === currentTurn));
+  const waitingForApproval = $derived(Boolean(currentTurn)
+    && approvals.some(({ status, turnId }) => status === "pending" && turnId === currentTurn));
+  const workLabel = $derived.by(() => {
+    if (!connection) return "";
+    if (switching) return "正在恢复会话";
+    if (interrupting) return "正在停止";
+    if (currentTurn) {
+      if (waitingForQuestion) return "等待回答";
+      if (waitingForApproval) return "等待审批";
+      if (timeline.some((entry) => entry.turnId === currentTurn && entry.kind === "tool" && entry.status === "inProgress")) {
+        return "正在调用工具";
+      }
+      if (timeline.some((entry) => entry.turnId === currentTurn && entry.kind === "reasoning" && entry.status === "inProgress")) {
+        return "正在思考";
+      }
+      return "正在工作";
+    }
+    if (submitting) return "正在提交";
+    if (lastTurnStatus === "completed") return "本轮已完成";
+    if (lastTurnStatus === "interrupted") return "本轮已停止";
+    return lastTurnStatus === "failed" ? "本轮失败" : "";
+  });
+  const threadReady = $derived(!rememberedThreadId || rememberedThreadId === attachedThreadId);
+  const providerId = $derived(prefs.providerId || string(config?.config.model_provider) || defaultProviderId);
   const selectedProvider = $derived(providers.find((provider) => provider.id === providerId));
-  const selectedModel = $derived(models.find((model) => model.model === prefs.model));
+  const catalogDefault = $derived(models.find((model) => model.isDefault));
+  const configuredModel = $derived(
+    prefs.model.trim() || string(config?.config.model) || catalogDefault?.model || "",
+  );
+  const selectedModel = $derived(models.find((model) => model.model === configuredModel));
   const effortOptions = $derived(
     selectedModel?.supportedReasoningEfforts.map(({ reasoningEffort }) => reasoningEffort) ?? [],
   );
-  const diff = $derived(turnDiff || timeline.filter((item) => item.kind === "files")
-    .map((item) => item.output ?? "").filter(Boolean).join("\n"));
+  const workspaceSettings = $derived(effectiveSettings(
+    prefs, config, Object.fromEntries(providers.map(({ id, name }) => [id, name])),
+    defaultProviderId, catalogDefault?.model ?? "", selectedModel?.defaultReasoningEffort ?? "",
+  ));
+  const confirmedSettings = $derived(sessionPermissions(
+    sessionSettings.sandbox, sessionSettings.approvalPolicy, sessionSettings.reasoningEffort,
+  ));
+  const diffFiles = $derived.by(() => {
+    const live = splitDiff(turnDiff);
+    const recorded = timeline.flatMap((item) => item.kind === "tool" ? item.changes ?? [] : []);
+    const files = live.length ? live : recorded.filter(({ diff }) => diff);
+    return files.map((file) => {
+      const lines = diffLines(file.diff);
+      return {
+        ...file,
+        added: lines.filter(({ kind }) => kind === "added").length,
+        removed: lines.filter(({ kind }) => kind === "removed").length,
+      };
+    });
+  });
+  const selectedDiff = $derived(diffFiles[diffIndex] ?? diffFiles[0]);
+
+  function openDiff() {
+    diffIndex = 0;
+    diffDialog.showModal();
+  }
+  const latestQuestion = $derived.by(() => {
+    for (let index = timeline.length - 1; index >= 0; index--) {
+      const entry = timeline[index];
+      if (entry.kind === "user") return null;
+      if (entry.kind === "agent" && entry.questions?.length) return entry;
+    }
+    return null;
+  });
   const workspaceName = $derived(workspace.split(/[\\/]/).filter(Boolean).at(-1) ?? workspace);
   const activeProvider = $derived(thread?.modelProvider || providerId);
-  const activeModel = $derived(thread ? thread.model : prefs.model.trim());
+  const activeModel = $derived(thread ? thread.model : configuredModel);
   const activeProviderName = $derived(providers.find(({ id }) => id === activeProvider)?.name ?? activeProvider);
+  const reviewStatuses = { accepted: "已批准", declined: "已拒绝", cancelled: "已取消", closed: "请求已结束" };
   const cliVersion = $derived(connection?.userAgent.match(/\/(\d+\.\d+\.\d+[\w.-]*)/)?.[1] ?? "");
 
-  $effect(() => {
+  function persistWorkspace() {
     saved.workspaces[workspace] = { ...prefs };
-    localStorage.setItem(settingsKey, JSON.stringify({ binary, workspace, workspaces: saved.workspaces }));
-  });
+    saved.activity[workspace] = { draft: prompt, threadId: rememberedThreadId };
+    localStorage.setItem(settingsKey, JSON.stringify({
+      binary, workspace, workspaces: saved.workspaces, activity: saved.activity,
+    }));
+  }
+
+  $effect(persistWorkspace);
 
   onMount(() => {
     if (isTauri()) void connect();
@@ -128,22 +230,28 @@
     connection = null;
     failure = "";
     settingsError = "";
-    await client?.close().catch(() => {});
-    clearThread();
-    threads = [];
-    threadsCursor = null;
+    attachedThreadId = "";
+    invalidateHistory();
+    endPendingReviews();
+    const previous = client;
+    client = undefined;
+    await previous?.close().catch(() => {});
     providers = [];
     defaultProviderId = "";
     models = [];
+    config = null;
+    configError = "";
 
     const next = new CodexClient(
       (event) => { if (client === next) receive(event); },
       (reason) => {
         if (client !== next) return;
         connection = null;
+        attachedThreadId = "";
+        finishActivities(currentTurn, "interrupted");
         currentTurn = "";
-        approvals = [];
-        answering = [];
+        turnStartedAt = null;
+        endPendingReviews();
         interrupting = false;
         failure = reason;
       },
@@ -151,8 +259,13 @@
     client = next;
     try {
       connection = await next.connect(binary.trim() || "codex");
-      await refreshProviders();
-      await Promise.all([refreshThreads(), refreshModels()]);
+      await Promise.all([
+        refreshProviders().catch((error) => { failure = errorMessage(error); }),
+        refreshWorkspaceConfig(),
+        refreshThreads(),
+        restoreWorkspaceThread(),
+      ]);
+      await refreshModels();
     } catch (error) {
       failure = errorMessage(error);
     } finally {
@@ -161,10 +274,44 @@
   }
 
   async function refreshProviders() {
-    const response = await client?.request<Providers>("modelProvider/list");
-    if (!response) return;
+    const currentClient = client;
+    if (!currentClient) return;
+    const response = await currentClient.request<Providers>("modelProvider/list");
+    if (client !== currentClient) return;
     providers = response.data;
     defaultProviderId = response.defaultProviderId;
+  }
+
+  async function refreshWorkspaceConfig() {
+    const currentClient = client;
+    const cwd = workspace;
+    const request = ++configRequest;
+    configError = "";
+    if (!connection || !currentClient || !cwd) return;
+    try {
+      const response = await currentClient.request<WorkspaceConfig>("config/read", { cwd, includeLayers: false });
+      if (configRequest === request && workspace === cwd && client === currentClient) {
+        const { model_provider, model, model_reasoning_effort, sandbox_mode, default_permissions, approval_policy } = response.config;
+        config = {
+          config: { model_provider, model, model_reasoning_effort, sandbox_mode, default_permissions, approval_policy },
+          origins: response.origins,
+        };
+      }
+    } catch (error) {
+      if (configRequest === request && workspace === cwd && client === currentClient) configError = errorMessage(error);
+    }
+  }
+
+  async function openSettings() {
+    settingsDialog.showModal();
+    const priorProvider = providerId;
+    await refreshWorkspaceConfig();
+    if (priorProvider !== providerId) await refreshModels();
+  }
+
+  function inheritConfig() {
+    prefs = { ...prefs, providerId: "", model: "", effort: "", sandbox: "", approval: "" };
+    void refreshModels();
   }
 
   async function refreshModels() {
@@ -212,38 +359,57 @@
   }
 
   async function chooseWorkspace() {
-    if (busy) return;
+    if (busy || connecting) return;
     try {
       const path = await open({ directory: true, multiple: false, title: "打开工作区" });
-      if (typeof path !== "string" || path === workspace || busy) return;
+      if (typeof path !== "string" || path === workspace || busy || connecting) return;
+      persistWorkspace();
+      clearThread();
       workspace = path;
       prefs = { ...defaults, ...saved.workspaces[""], ...saved.workspaces[path] };
-      clearThread();
+      prompt = string(saved.activity[path]?.draft);
+      rememberedThreadId = string(saved.activity[path]?.threadId);
       threads = [];
       threadsCursor = null;
+      config = null;
+      models = [];
       failure = "";
-      await Promise.all([refreshThreads(), refreshModels()]);
+      await Promise.all([
+        refreshThreads(),
+        refreshWorkspaceConfig().then(refreshModels),
+        restoreWorkspaceThread(),
+      ]);
     } catch (error) {
       failure = errorMessage(error);
     }
   }
 
   function clearThread() {
-    if (thread && connection) void client?.request("thread/unsubscribe", { threadId: thread.id }).catch(() => {});
+    if (attachedThreadId && connection) {
+      void client?.request("thread/unsubscribe", { threadId: attachedThreadId }).catch(() => {});
+    }
+    attachedThreadId = "";
     thread = null;
+    sessionSettings = {};
+    sessionMode = "default";
     timeline = [];
+    submittedQuestionId = "";
     approvals = [];
-    answering = [];
+    endPendingReviews();
     currentTurn = "";
+    turnStartedAt = null;
+    lastTurnStatus = null;
     interrupting = false;
     turnDiff = "";
     historyCursor = null;
+    invalidateHistory();
     followOutput = true;
   }
 
   function newThread() {
-    if (busy) return;
+    if (busy || connecting) return;
     clearThread();
+    rememberedThreadId = "";
     failure = "";
     composer?.focus();
   }
@@ -254,71 +420,134 @@
 
   function rememberThread(session: ThreadSession) {
     thread = { ...session.thread, model: session.model, modelProvider: session.modelProvider };
+    const { sandbox, approvalPolicy, reasoningEffort } = session;
+    sessionSettings = { sandbox, approvalPolicy, reasoningEffort };
+    sessionMode = session.collaborationMode?.mode ?? "default";
+    attachedThreadId = session.thread.id;
+    rememberedThreadId = session.thread.id;
+  }
+
+  async function restoreWorkspaceThread() {
+    if (rememberedThreadId) await resumeThread(rememberedThreadId);
   }
 
   async function resumeThread(id: string) {
-    if (!client || busy || id === thread?.id) return;
-    clearThread();
+    const currentClient = client;
+    if (!currentClient || !connection || busy || id === attachedThreadId) return;
+    if (thread?.id !== id) clearThread();
     switching = true;
+    openingThreadId = id;
     failure = "";
     try {
-      const session = await client.request<ThreadSession>("thread/resume", { threadId: id, excludeTurns: true });
+      const session = await currentClient.request<ThreadSession>("thread/resume", { threadId: id, excludeTurns: true });
+      if (client !== currentClient || !connection) return;
       rememberThread(session);
       await readHistory(null);
     } catch (error) {
-      failure = errorMessage(error);
+      failure = "恢复会话失败。可以重新连接、选择其他会话或新建会话。" + errorMessage(error);
     } finally {
+      openingThreadId = "";
       switching = false;
     }
   }
 
+  function invalidateHistory() {
+    historyRequest++;
+    loadingHistory = false;
+  }
+
   async function readHistory(cursor: string | null) {
-    if (!client || !thread || loadingHistory) return;
-    const threadId = thread.id;
+    const currentClient = client;
+    const threadId = attachedThreadId;
+    if (!currentClient || !threadId || loadingHistory) return;
+    const eventsBeforeRequest = turnEvents;
+    const request = ++historyRequest;
     loadingHistory = true;
     try {
-      const history = await client.request<Page<Turn>>("thread/turns/list", {
+      const history = await currentClient.request<Page<Turn>>("thread/turns/list", {
         threadId, cursor, limit: 20, sortDirection: "desc", itemsView: "full",
       });
-      if (thread?.id !== threadId) return;
-      const entries = history.data.reverse().flatMap((turn) => turn.items.map(entryFrom).filter(isEntry));
-      historyCursor = history.nextCursor;
-      const seen = new Set(timeline.map(({ id }) => id));
-      timeline = [...entries.filter(({ id }) => !seen.has(id)), ...timeline];
-      if (cursor === null) scrollToEnd();
+      if (historyRequest !== request || client !== currentClient || attachedThreadId !== threadId) return;
+      const cached = new Map(timeline.map((entry) => [entry.id, entry]));
+      const restoredTurn = thread?.status?.type === "active"
+        ? history.data.find(({ status }) => status === "inProgress")
+        : undefined;
+      const entries = history.data.slice().reverse().flatMap((turn) => {
+        const active = turn.id === currentTurn || turn.id === restoredTurn?.id;
+        const phase = turn.status === "inProgress" && !active ? "interrupted" : turn.status;
+        return turn.items.map((item) => entryFrom(item, turn.id, phase))
+          .filter((entry): entry is Entry => entry !== null)
+          .map((entry) => phase === "inProgress" ? cached.get(entry.id) ?? entry : entry);
+      });
+      const ids = new Set(entries.map(({ id }) => id));
+      if (cursor !== null) {
+        timeline = [...entries.filter(({ id }) => !cached.has(id)), ...timeline];
+        historyCursor = history.nextCursor;
+      } else {
+        const overlap = timeline.findIndex(({ id }) => ids.has(id));
+        const first = Math.max(0, overlap);
+        timeline = [...timeline.slice(0, first), ...entries, ...timeline.slice(first).filter(({ id }) => !ids.has(id))];
+        if (first === 0) historyCursor = history.nextCursor;
+        if (eventsBeforeRequest === turnEvents && !currentTurn) {
+          if (restoredTurn) {
+            currentTurn = restoredTurn.id;
+            turnStartedAt = turnStartTime(restoredTurn.startedAt);
+          } else {
+            const latestStatus = history.data[0]?.status;
+            lastTurnStatus = latestStatus === "inProgress" ? "interrupted" : latestStatus ?? null;
+          }
+        }
+        scrollToEnd();
+      }
     } catch (error) {
-      if (thread?.id === threadId) failure = errorMessage(error);
+      if (client === currentClient && attachedThreadId === threadId) failure = errorMessage(error);
     } finally {
-      loadingHistory = false;
+      if (historyRequest === request) loadingHistory = false;
     }
   }
 
-  async function sendPrompt() {
-    const text = prompt.trim();
+  async function sendPrompt(answer?: string) {
+    const draft = prompt;
+    const text = answer ?? draft.trim();
     const currentClient = client;
-    if (!text || !workspace || !currentClient || !connection || busy) return;
+    if (!text || !workspace || !currentClient || !connection || busy || !threadReady) return false;
     submitting = true;
     failure = "";
     followOutput = true;
     try {
-      const starting = !thread;
-      if (starting) {
-        const params: JsonObject = { cwd: workspace, sandbox: prefs.sandbox };
-        if (providerId) params.modelProvider = providerId;
+      if (!attachedThreadId) {
+        const params: JsonObject = { cwd: workspace };
+        if (prefs.sandbox) params.sandbox = prefs.sandbox;
+        if (prefs.providerId) params.modelProvider = prefs.providerId;
         if (prefs.model.trim()) params.model = prefs.model.trim();
         if (prefs.approval) Object.assign(params, { approvalPolicy: prefs.approval, approvalsReviewer: "user" });
+        if (prefs.effort) params.config = { model_reasoning_effort: prefs.effort };
         const session = await currentClient.request<ThreadSession>("thread/start", params);
+        if (client !== currentClient || !connection) return false;
         rememberThread(session);
       }
-      const threadId = thread?.id;
-      if (!threadId) return;
-      const params: JsonObject = { threadId, input: [{ type: "text", text, text_elements: [] }] };
-      if (starting && prefs.effort) params.effort = prefs.effort;
+      const params: JsonObject = { threadId: attachedThreadId, input: [{ type: "text", text, text_elements: [] }] };
+      const mode = prefs.mode;
+      if (mode !== sessionMode && thread?.model) {
+        params.collaborationMode = {
+          mode, settings: {
+            model: thread.model, reasoning_effort: sessionSettings.reasoningEffort ?? null, developer_instructions: null,
+          },
+        };
+      }
       turnDiff = "";
-      await currentClient.request("turn/start", params);
-      if (prompt.trim() === text) prompt = "";
+      const eventsBeforeSend = turnEvents;
+      const { turn } = await currentClient.request<{ turn: Turn }>("turn/start", params);
+      if (client === currentClient && connection && eventsBeforeSend === turnEvents && turn?.status === "inProgress") {
+        currentTurn = turn.id;
+        turnStartedAt = turnStartTime(turn.startedAt);
+      }
+      sessionMode = mode;
+      if (answer === undefined && prompt === draft) prompt = "";
+      return true;
     } catch (error) {
       failure = errorMessage(error);
+      return false;
     } finally {
       submitting = false;
     }
@@ -335,39 +564,32 @@
     }
   }
 
-  function isEntry(value: Entry | null): value is Entry {
-    return value !== null;
+  function turnStartTime(startedAt: unknown) {
+    return typeof startedAt === "number" && startedAt > 0 ? startedAt * 1000 : Date.now();
   }
 
-  function entryFrom(item: JsonObject): Entry | null {
-    const id = string(item.id);
-    if (!id) return null;
-    switch (item.type) {
-      case "userMessage": {
-        const parts = Array.isArray(item.content) ? item.content : [];
-        const text = parts.map((part) => string(object(part).text)).filter(Boolean).join("\n");
-        return { id, kind: "user", text: text || "附加内容" };
+  function finishActivities(turnId: string, status: "interrupted" | "ended") {
+    for (const entry of timeline) {
+      if (entry.turnId === turnId && "status" in entry && entry.status === "inProgress") {
+        entry.status = status;
       }
-      case "agentMessage": return { id, kind: "agent", text: string(item.text) };
-      case "plan": return { id, kind: "plan", text: string(item.text) };
-      case "commandExecution":
-        return { id, kind: "command", text: string(item.command), output: string(item.aggregatedOutput) };
-      case "fileChange": {
-        const changes = Array.isArray(item.changes) ? item.changes.map(object) : [];
-        return {
-          id, kind: "files",
-          text: changes.map((change) => string(change.path)).filter(Boolean).join("\n"),
-          output: changes.map((change) => string(change.diff)).filter(Boolean).join("\n"),
-        };
-      }
-      default: return null;
     }
   }
 
   function storeEntry(entry: Entry) {
     const previous = timeline.findIndex(({ id }) => id === entry.id);
-    if (previous === -1) timeline.push(entry);
-    else timeline[previous] = entry;
+    if (previous === -1) {
+      timeline.push(entry);
+    } else {
+      const earlier = timeline[previous];
+      if (entry.kind === "tool" && earlier.kind === "tool") {
+        entry.output ||= earlier.output;
+        entry.progress ||= earlier.progress;
+      }
+      if (entry.kind === "reasoning" && earlier.kind === "reasoning"
+        && entry.status === "inProgress" && !entry.summary.length) entry.summary = earlier.summary;
+      timeline[previous] = entry;
+    }
     if (entry.kind === "user" && thread && !thread.preview) thread.preview = entry.text;
     scrollToEnd();
   }
@@ -380,78 +602,249 @@
     });
   }
 
+  function endPendingReviews(turnId?: unknown) {
+    for (const approval of approvals) {
+      if (approval.status !== "pending") continue;
+      if (turnId === undefined || (approval.turnId === turnId && !approval.sending)) approval.status = "closed";
+    }
+    questionRequests = questionRequests.filter((request) => turnId !== undefined && request.turnId !== turnId);
+    if (turnId === undefined || (activeQuestion?.kind === "tool" && activeQuestion.request.turnId === turnId)) {
+      closeQuestion();
+    }
+  }
+
   function receive({ method, params, id }: ServerEvent) {
+    const threadId = string(params.threadId);
+    const forCurrentThread = Boolean(threadId && (threadId === attachedThreadId || threadId === openingThreadId));
     if (id !== undefined) {
+      if (forCurrentThread && method === "item/tool/requestUserInput") {
+        const questions = toolQuestions(params.questions);
+        if (questions.length) {
+          const request = { id, turnId: string(params.turnId), blocking: params.isBlocking !== false, questions };
+          questionRequests.push(request);
+          if (request.blocking && !questionOpen && !settingsDialog?.open && !diffDialog?.open) {
+            openToolQuestion(request);
+          }
+          return;
+        }
+      }
       const command = method === "item/commandExecution/requestApproval";
       const files = method === "item/fileChange/requestApproval";
-      if ((!command && !files) || params.threadId !== thread?.id) {
+      if (!forCurrentThread || (!command && !files)) {
         void client?.rejectRequest(id).catch(() => {});
         return;
       }
       const host = string(object(params.networkApprovalContext).host);
-      const detail = host || string(params.command) || string(params.grantRoot) || string(params.cwd);
+      const detail = host || string(params.command) || string(params.grantRoot);
+      const decisions = command && Array.isArray(params.availableDecisions) ? params.availableDecisions : null;
       approvals.push({
-        id, turnId: string(params.turnId),
+        key: ++approvalKey, id, turnId: string(params.turnId),
         label: host ? "批准网络访问" : command ? "批准命令" : "批准文件修改",
-        detail, reason: string(params.reason),
+        detail, reason: string(params.reason), cwd: string(params.cwd), status: "pending", sending: false,
+        canAccept: decisions?.includes("accept") ?? true,
+        declineDecision: decisions && !decisions.includes("decline") && decisions.includes("cancel") ? "cancel" : "decline",
       });
       scrollToEnd();
       return;
     }
-    if (params.threadId !== thread?.id || !thread) return;
+    if (!forCurrentThread) return;
+    const turnId = string(params.turnId);
     switch (method) {
-      case "turn/started":
-        currentTurn = string(object(params.turn).id);
-        break;
-      case "turn/completed": {
+      case "turn/started": {
         const turn = object(params.turn);
-        if (turn.id === currentTurn) currentTurn = "";
-        interrupting = false;
-        if (turn.status === "failed") failure = string(object(turn.error).message) || "Codex 执行失败。";
-        approvals = approvals.filter((approval) => approval.turnId !== turn.id);
+        turnEvents++;
+        currentTurn = string(turn.id);
+        turnStartedAt = turnStartTime(turn.startedAt);
+        lastTurnStatus = null;
+        break;
+      }
+      case "turn/completed": {
+        turnEvents++;
+        const turn = object(params.turn);
+        const completedId = string(turn.id);
+        if (completedId === currentTurn || !currentTurn) {
+          currentTurn = "";
+          turnStartedAt = null;
+          interrupting = false;
+          lastTurnStatus = turn.status === "failed" || turn.status === "interrupted" ? turn.status : "completed";
+          if (turn.status === "failed") failure = string(object(turn.error).message) || "Codex 执行失败。";
+        }
+        finishActivities(completedId, turn.status === "interrupted" ? "interrupted" : "ended");
+        endPendingReviews(turn.id);
         void refreshThreads();
         break;
       }
       case "item/started":
       case "item/completed": {
-        const item = entryFrom(object(params.item));
+        const item = entryFrom(
+          object(params.item), turnId || currentTurn, method === "item/started" ? "inProgress" : "completed",
+        );
         if (item) storeEntry(item);
         break;
       }
       case "item/agentMessage/delta":
-      case "item/commandExecution/outputDelta": {
+      case "item/plan/delta": {
         const itemId = string(params.itemId);
         const delta = string(params.delta);
         if (!itemId || !delta) break;
+        const kind = method === "item/agentMessage/delta" ? "agent" : "plan";
         const item = timeline.find((entry) => entry.id === itemId);
-        if (item) {
-          if (method === "item/agentMessage/delta") item.text += delta;
-          else item.output = (item.output ?? "") + delta;
+        if (item?.kind === kind) {
+          item.text += delta;
           scrollToEnd();
-        } else if (method === "item/agentMessage/delta") {
-          storeEntry({ id: itemId, kind: "agent", text: delta });
+        } else if (!item) {
+          storeEntry({ id: itemId, turnId: turnId || currentTurn, kind, text: delta });
         }
+        break;
+      }
+      case "item/reasoning/summaryPartAdded":
+      case "item/reasoning/summaryTextDelta": {
+        const itemId = string(params.itemId);
+        const index = params.summaryIndex;
+        if (!itemId || typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) break;
+        const item = timeline.find((entry) => entry.id === itemId);
+        const delta = string(params.delta);
+        if (item?.kind === "reasoning" && item.status === "inProgress") {
+          item.summary[index] = (item.summary[index] ?? "") + delta;
+          if (delta) scrollToEnd();
+        } else if (!item) {
+          const summary: string[] = [];
+          summary[index] = delta;
+          storeEntry({ id: itemId, turnId: turnId || currentTurn, kind: "reasoning", status: "inProgress", summary });
+        }
+        break;
+      }
+      case "item/commandExecution/outputDelta":
+      case "item/fileChange/outputDelta":
+      case "item/fileChange/patchUpdated":
+      case "item/mcpToolCall/progress": {
+        const item = timeline.find((entry) => entry.id === params.itemId);
+        if (item?.kind !== "tool") break;
+        if (method === "item/mcpToolCall/progress") item.progress = string(params.message);
+        else if (method === "item/fileChange/patchUpdated") item.changes = fileChanges(params.changes);
+        else item.output = (item.output ?? "") + string(params.delta);
+        scrollToEnd();
+        break;
+      }
+      case "turn/plan/updated": {
+        const plan = planProgress(turnId || currentTurn, params);
+        if (plan) storeEntry(plan);
         break;
       }
       case "turn/diff/updated":
         turnDiff = string(params.diff);
         break;
-      case "serverRequest/resolved":
-        approvals = approvals.filter(({ id }) => id !== params.requestId);
+      case "serverRequest/resolved": {
+        const approval = approvals.find(({ id, status }) => id === params.requestId && status === "pending");
+        if (approval && !approval.sending) approval.status = "closed";
+        questionRequests = questionRequests.filter(({ id }) => id !== params.requestId);
+        if (activeQuestion?.kind === "tool" && activeQuestion.request.id === params.requestId) closeQuestion();
         break;
+      }
     }
   }
 
-  async function answerApproval(id: RequestId, decision: "accept" | "decline") {
-    if (!client || answering.includes(id)) return;
-    answering.push(id);
+  async function answerApproval(approval: Approval, decision: "accept" | Approval["declineDecision"]) {
+    const currentClient = client;
+    if (!currentClient || approval.status !== "pending" || approval.sending) return;
+    approval.sending = true;
     try {
-      await client.respond(id, { decision });
-      approvals = approvals.filter((approval) => approval.id !== id);
+      await currentClient.respond(approval.id, { decision });
+      if (approval.status === "pending") {
+        approval.status = { accept: "accepted", decline: "declined", cancel: "cancelled" }[decision] as Approval["status"];
+      }
     } catch (error) {
       failure = errorMessage(error);
+      if (approval.turnId !== currentTurn) approval.status = "closed";
     } finally {
-      answering = answering.filter((pending) => pending !== id);
+      approval.sending = false;
+    }
+  }
+
+  function openToolQuestion(request: QuestionRequest) {
+    if (questionSending) return;
+    if (activeQuestion?.kind !== "tool" || activeQuestion.request.id !== request.id) {
+      activeQuestion = { kind: "tool", request, questions: request.questions };
+      questionError = "";
+    }
+    questionOpen = true;
+  }
+
+  function openMessageQuestion(entry: MessageEntry) {
+    if (questionSending || submittedQuestionId === entry.id || !entry.questions?.length) return;
+    if (activeQuestion?.kind !== "message" || activeQuestion.itemId !== entry.id) {
+      activeQuestion = { kind: "message", itemId: entry.id, questions: entry.questions };
+      questionError = "";
+    }
+    questionOpen = true;
+  }
+
+  function closeQuestion() {
+    questionOpen = false;
+    activeQuestion = null;
+    questionSending = false;
+    questionError = "";
+  }
+
+  async function submitMessageAnswer(currentClient: CodexClient, threadId: string, text: string) {
+    const expectedTurnId = currentTurn;
+    if (expectedTurnId) {
+      try {
+        await currentClient.request("turn/steer", {
+          threadId, expectedTurnId, input: [{ type: "text", text, text_elements: [] }],
+        });
+        return;
+      } catch (error) {
+        // The turn can finish before its completion notification reaches the client.
+        if (!(error instanceof CodexResponseError) || error.code !== -32600
+          || error.message !== "no active turn to steer"
+          || client !== currentClient || attachedThreadId !== threadId) throw error;
+        if (currentTurn) {
+          const { thread: storedThread } = await currentClient.request<{ thread: Thread }>("thread/read", {
+            threadId, includeTurns: false,
+          });
+          if (client !== currentClient || attachedThreadId !== threadId || storedThread.status?.type !== "idle"
+            || (currentTurn && currentTurn !== expectedTurnId)) throw error;
+          currentTurn = "";
+        }
+      }
+    }
+    if (!await sendPrompt(text)) throw new Error(failure || "暂时无法提交回答，请重试。");
+  }
+
+  async function answerQuestion(answers: Answer[]) {
+    const selection = activeQuestion;
+    const currentClient = client;
+    if (!selection || !connection || !currentClient || questionSending) return;
+    questionSending = true;
+    questionError = "";
+    try {
+      if (selection.kind === "tool") {
+        const response = Object.fromEntries(selection.questions.map(({ id, options }, index) => {
+          const { option, text } = answers[index];
+          const values = option ? [option] : options.length ? ["None of the above"] : [];
+          if (text) values.push("user_note: " + text);
+          return [id, { answers: values }];
+        }));
+        await currentClient.respond(selection.request.id, { answers: response });
+        if (client === currentClient) {
+          const id = selection.request.id;
+          questionRequests = questionRequests.filter((request) => request.id !== id);
+        }
+      } else {
+        const message = selection.questions.map(({ title }, index) =>
+          title + "\n" + (answers[index].option ?? answers[index].text),
+        ).join("\n\n");
+        const threadId = attachedThreadId;
+        if (!threadId) return;
+        await submitMessageAnswer(currentClient, threadId, message);
+        if (client === currentClient && attachedThreadId === threadId) submittedQuestionId = selection.itemId;
+      }
+      if (activeQuestion === selection) closeQuestion();
+    } catch (error) {
+      if (activeQuestion === selection) questionError = errorMessage(error);
+    } finally {
+      if (activeQuestion === selection) questionSending = false;
     }
   }
 
@@ -459,10 +852,23 @@
     settingsError = "";
     providerForm = {
       original: provider,
+      preset: null,
       name: provider?.name ?? "",
       baseUrl: provider?.baseUrl ?? "",
       envKey: provider?.settings.type === "customGateway" ? provider.settings.auth.envKey ?? "" : "",
     };
+  }
+
+  function chooseProviderPreset(preset: ProviderPreset | null) {
+    if (!providerForm || providerForm.original) return;
+    providerForm.preset = preset;
+    settingsError = "";
+
+    if (preset) {
+      providerForm.name = preset.name;
+      providerForm.baseUrl = preset.baseUrl;
+      providerForm.envKey = preset.envKey;
+    }
   }
 
   function editableKey(form: ProviderForm) {
@@ -503,6 +909,7 @@
           .sort((left, right) => left.name.localeCompare(right.name));
         if (provider.id !== providerId) selectProvider(provider.id);
         else void refreshModels();
+        await refreshWorkspaceConfig();
       }
       providerForm = null;
     } catch (error) {
@@ -521,7 +928,7 @@
       <strong>RillDesk</strong>
     </header>
 
-    <button type="button" class="workspace-select" onclick={chooseWorkspace} disabled={busy}>
+    <button type="button" class="workspace-select" onclick={chooseWorkspace} disabled={busy || connecting}>
       <span class="folder-icon" aria-hidden="true"></span>
       <span class="workspace-label">
         <strong>{workspaceName || "打开工作区"}</strong>
@@ -530,7 +937,7 @@
       {#if workspace}<span class="switch-icon" aria-hidden="true">↗</span>{/if}
     </button>
 
-    <button type="button" class="new-session" onclick={newThread} disabled={!workspace || busy}>
+    <button type="button" class="new-session" onclick={newThread} disabled={!workspace || busy || connecting}>
       <span aria-hidden="true">＋</span> 新会话
     </button>
 
@@ -542,7 +949,7 @@
             <li>
               <button type="button" class="session" class:selected={thread?.id === session.id}
                 aria-current={thread?.id === session.id ? "true" : undefined}
-                disabled={busy || !connection} onclick={() => resumeThread(session.id)}>
+                disabled={busy || connecting || !connection} onclick={() => resumeThread(session.id)}>
                 {threadTitle(session)}
               </button>
             </li>
@@ -561,7 +968,7 @@
         <span class="status-dot" class:ready={Boolean(connection)}></span>
         <span>{connecting ? "正在连接" : connection ? ("Codex " + cliVersion) : "Codex 未连接"}</span>
       </div>
-      <button type="button" class="quiet settings-trigger" onclick={() => settingsDialog.showModal()}>设置</button>
+      <button type="button" class="quiet settings-trigger" onclick={openSettings}>设置</button>
     </footer>
   </aside>
 
@@ -573,9 +980,14 @@
           <p>{activeProviderName}{activeModel ? " · " + activeModel : ""}</p>
         {/if}
       </div>
-      {#if diff}
-        <button type="button" class="secondary" onclick={() => diffDialog.showModal()}>查看变更</button>
-      {/if}
+      <div class="conversation-actions">
+        {#if workspace}
+          <button type="button" class="quiet" onclick={openSettings}>工作区设置</button>
+        {/if}
+        {#if diffFiles.length}
+          <button type="button" class="secondary" onclick={openDiff}>查看变更</button>
+        {/if}
+      </div>
     </header>
 
     <section class="transcript" aria-label="会话内容" bind:this={transcript}
@@ -599,30 +1011,54 @@
             </button>
           {/if}
           {#each timeline as entry (entry.id)}
-            {#if entry.kind === "command" || entry.kind === "files"}
-              <details class="tool-entry">
-                <summary>{entry.kind === "command" ? "命令" : "文件变更"} <code>{entry.text}</code></summary>
-                {#if entry.output}<pre>{entry.output}</pre>{/if}
-              </details>
+            {#if "status" in entry}
+              <ActivityEntry {entry} />
             {:else}
-              <article class="message" class:user={entry.kind === "user"}>
-                <span class="message-author">{entry.kind === "user" ? "你" : entry.kind === "plan" ? "计划" : "Codex"}</span>
-                <div class="message-body">{entry.text || "…"}</div>
+              <article class="message" class:user={entry.kind === "user"} aria-label={entry.kind === "user" ? "用户消息" : undefined}>
+                {#if entry.kind === "user"}
+                  <div class="message-body">{entry.text || "…"}</div>
+                {:else}
+                  {#if entry.kind === "plan"}<p class="entry-label">计划</p>{/if}
+                  <MarkdownMessage text={entry.text} />
+                {/if}
+                {#if latestQuestion?.id === entry.id}
+                  {#if submittedQuestionId === entry.id}
+                    <p class="muted" role="status">回答已提交</p>
+                  {:else}
+                    <button type="button" class="secondary message-question" aria-haspopup="dialog"
+                      disabled={!connection || !threadReady || questionSending} onclick={() => openMessageQuestion(entry)}>回答问题</button>
+                  {/if}
+                {/if}
               </article>
             {/if}
           {/each}
-          {#each approvals as approval (approval.id)}
-            <section class="approval">
-              <h2>{approval.label}</h2>
-              {#if approval.detail}<pre>{approval.detail}</pre>{/if}
-              {#if approval.reason}<p>{approval.reason}</p>{/if}
-              <div class="action-row">
-                <button type="button" class="secondary" disabled={answering.includes(approval.id)}
-                  onclick={() => answerApproval(approval.id, "decline")}>拒绝</button>
-                <button type="button" class="primary" disabled={answering.includes(approval.id)}
-                  onclick={() => answerApproval(approval.id, "accept")}>批准一次</button>
-              </div>
-            </section>
+          {#each approvals as approval (approval.key)}
+            {#if approval.status === "pending"}
+              <section class="approval">
+                <h2>{approval.label}</h2>
+                {#if approval.detail}<pre>{approval.detail}</pre>{/if}
+                {#if approval.cwd}<p class="tool-cwd">工作目录 <code>{approval.cwd}</code></p>{/if}
+                {#if approval.reason}<p>{approval.reason}</p>{/if}
+                <div class="action-row">
+                  <button type="button" class="secondary" disabled={approval.sending}
+                    onclick={() => answerApproval(approval, approval.declineDecision)}>
+                    {approval.declineDecision === "cancel" ? "取消" : "拒绝"}
+                  </button>
+                  {#if approval.canAccept}
+                    <button type="button" class="primary" disabled={approval.sending}
+                      onclick={() => answerApproval(approval, "accept")}>批准一次</button>
+                  {/if}
+                </div>
+              </section>
+            {:else}
+              <details class="tool-entry">
+                <summary>{approval.label} <strong>{reviewStatuses[approval.status]}</strong>
+                  {#if approval.detail}<code>{approval.detail}</code>{/if}
+                </summary>
+                {#if approval.cwd}<p class="tool-cwd">工作目录 <code>{approval.cwd}</code></p>{/if}
+                {#if approval.reason}<p class="tool-cwd">{approval.reason}</p>{/if}
+              </details>
+            {/if}
           {/each}
         {/if}
       </div>
@@ -634,17 +1070,27 @@
           <div class="error-banner">
             <p role="alert">{failure}</p>
             {#if !connection}
-              <button type="button" class="quiet" disabled={connecting} onclick={() => settingsDialog.showModal()}>检查连接</button>
+              <button type="button" class="quiet" disabled={connecting} onclick={openSettings}>检查连接</button>
             {:else}
               <button type="button" class="quiet" onclick={() => failure = ""}>关闭提示</button>
             {/if}
+          </div>
+        {/if}
+        {#if questionRequests.length}
+          <div class="pending-questions" role="group" aria-label="待回答的问题">
+            {#each questionRequests as request (request.id)}
+              <button type="button" class="secondary" aria-haspopup="dialog" disabled={questionSending}
+                onclick={() => openToolQuestion(request)}>
+                {questionRequests.length === 1 ? "回答 Codex 的问题" : request.questions[0].header || request.questions[0].title}
+              </button>
+            {/each}
           </div>
         {/if}
         <form class="composer" onsubmit={(event) => { event.preventDefault(); void sendPrompt(); }}>
           <label class="visually-hidden" for="prompt">输入任务</label>
           <textarea id="prompt" rows="3" bind:this={composer} bind:value={prompt}
             placeholder={workspace ? "让 Codex 做什么？" : "打开工作区后开始会话"}
-            disabled={!workspace || !connection || switching}
+            disabled={!workspace}
             onkeydown={(event) => {
               if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
                 event.preventDefault();
@@ -652,13 +1098,21 @@
               }
             }}></textarea>
           <div class="composer-actions">
-            <button type="button" class="quiet context-button" onclick={() => settingsDialog.showModal()}>
-              {thread ? "新会话设置" : activeModel || (prefs.sandbox === "read-only" ? "只读" : "工作区可写")}
-            </button>
+            <div class="composer-context">
+              <div class="mode-control">
+                <label class="visually-hidden" for="turn-mode">会话模式</label>
+                <select id="turn-mode" bind:value={prefs.mode} disabled={!workspace || busy}>
+                  <option value="default">默认模式</option>
+                  <option value="plan">计划模式</option>
+                </select>
+              </div>
+              <TurnStatus label={workLabel} startedAt={currentTurn ? turnStartedAt : null}
+                active={Boolean(workLabel && (submitting || switching || (currentTurn && !waitingForQuestion && !waitingForApproval)))} />
+            </div>
             {#if currentTurn}
               <button type="button" class="secondary" disabled={interrupting} onclick={interrupt}>停止</button>
             {:else}
-              <button type="submit" class="primary" disabled={busy || !workspace || !connection || !prompt.trim()}>发送</button>
+              <button type="submit" class="primary" disabled={busy || !workspace || !connection || !threadReady || !prompt.trim()}>发送</button>
             {/if}
           </div>
         </form>
@@ -669,16 +1123,46 @@
 
 <dialog bind:this={settingsDialog} aria-labelledby="settings-title">
   <header class="dialog-header">
-    <h1 id="settings-title">设置</h1>
+    <!-- svelte-ignore a11y_autofocus (announce the modal title and start at the workspace settings) -->
+    <h1 id="settings-title" tabindex="-1" autofocus>设置</h1>
     <form method="dialog"><button class="quiet" type="submit">关闭</button></form>
   </header>
+
+  {#if workspace}
+    <section class="settings-section workspace-settings" aria-labelledby="workspace-settings-title">
+      <h2 id="workspace-settings-title">工作区生效设置</h2>
+      <p class="muted path"><code>{workspace}</code></p>
+      <h3>新会话</h3>
+      <dl class="effective-settings">
+        {#each workspaceSettings as setting (setting.label)}
+          <div>
+            <dt>{setting.label}</dt>
+            <dd>
+              {setting.value}
+              {#if setting.source}<small>{setting.source}</small>{/if}
+            </dd>
+          </div>
+        {/each}
+      </dl>
+      {#if configError}<p class="form-error" role="status">读取 Codex 配置失败。{configError}</p>{/if}
+      {#if thread && attachedThreadId}
+        <h3>当前会话</h3>
+        <dl class="effective-settings">
+          <div><dt>供应商</dt><dd>{activeProviderName}</dd></div>
+          <div><dt>模型</dt><dd>{activeModel || "Codex 默认"}</dd></div>
+          {#each confirmedSettings as setting (setting.label)}
+            <div><dt>{setting.label}</dt><dd>{setting.value}</dd></div>
+          {/each}
+        </dl>
+      {/if}
+    </section>
+  {/if}
 
   <section class="settings-section">
     <h2>Codex 连接</h2>
     <label for="binary">Codex 可执行文件</label>
     <div class="input-row">
-      <!-- svelte-ignore a11y_autofocus (initial focus for native modal) -->
-      <input id="binary" bind:value={binary} placeholder="codex" autofocus />
+      <input id="binary" bind:value={binary} placeholder="codex" />
       <button type="button" class="secondary" disabled={connecting || busy} onclick={connect}>重新连接</button>
     </div>
     {#if connection?.codexHome}<p class="muted path">配置目录 <code>{connection.codexHome}</code></p>{/if}
@@ -686,12 +1170,15 @@
   </section>
 
   <section class="settings-section">
-    <h2>新会话</h2>
+    <div class="settings-heading">
+      <h2>新会话设置</h2>
+      <button type="button" class="quiet" onclick={inheritConfig}>全部跟随 Codex 配置</button>
+    </div>
     <label for="provider">模型供应商</label>
     <div class="input-row">
       <select id="provider" value={prefs.providerId} disabled={!connection}
         onchange={(event) => selectProvider(event.currentTarget.value)}>
-        <option value="">Codex 默认{defaultProviderId ? " (" + defaultProviderId + ")" : ""}</option>
+        <option value="">跟随 Codex 配置</option>
         {#if prefs.providerId && !selectedProvider}
           <option value={prefs.providerId}>{prefs.providerId}</option>
         {/if}
@@ -706,21 +1193,46 @@
     </div>
 
     {#if providerForm}
-      <form class="provider-form" onsubmit={(event) => { event.preventDefault(); void saveProvider(); }}>
-        <h3>{providerForm.original ? "编辑供应商" : "添加供应商"}</h3>
+      <form class="provider-form" aria-labelledby="provider-form-title"
+        onsubmit={(event) => { event.preventDefault(); void saveProvider(); }}>
+        <h3 id="provider-form-title">{providerForm.original ? "编辑供应商" : "添加供应商"}</h3>
+        {#if !providerForm.original}
+          <fieldset class="provider-presets" disabled={savingProvider} aria-describedby="provider-preset-hint">
+            <legend>供应商预设</legend>
+            <div class="provider-choices">
+              {#each providerPresets as preset (preset.id)}
+                <div class="provider-choice">
+                  <input id={"provider-preset-" + preset.id} name="provider-preset" type="radio" value={preset.id}
+                    checked={providerForm.preset?.id === preset.id} onchange={() => chooseProviderPreset(preset)} />
+                  <label for={"provider-preset-" + preset.id}>{preset.name}</label>
+                </div>
+              {/each}
+              <div class="provider-choice">
+                <input id="provider-preset-custom" name="provider-preset" type="radio" value="custom"
+                  checked={providerForm.preset === null} onchange={() => chooseProviderPreset(null)} />
+                <label for="provider-preset-custom">Custom</label>
+              </div>
+            </div>
+            <p id="provider-preset-hint" class="provider-preset-hint muted" role="status">
+              {providerForm.preset?.hint ?? "填写支持 OpenAI Responses API 的服务地址。"}
+            </p>
+          </fieldset>
+        {/if}
         <div class="field">
           <label for="provider-name">名称</label>
-          <input id="provider-name" bind:value={providerForm.name} required />
+          <input id="provider-name" name="provider-name" bind:value={providerForm.name} required />
         </div>
         <div class="field">
           <label for="provider-url">Base URL</label>
-          <input id="provider-url" type="url" bind:value={providerForm.baseUrl}
-            required={!providerForm.original} placeholder="https://gateway.example/v1" />
+          <input id="provider-url" name="provider-url" type="url" bind:value={providerForm.baseUrl}
+            required={!providerForm.original} placeholder="https://gateway.example/v1"
+            autocapitalize="none" spellcheck="false" />
         </div>
         {#if editableKey(providerForm)}
           <div class="field">
             <label for="provider-key">API Key 环境变量名</label>
-            <input id="provider-key" bind:value={providerForm.envKey} placeholder="可留空" spellcheck="false" />
+            <input id="provider-key" name="provider-key" bind:value={providerForm.envKey}
+              placeholder="可留空" autocapitalize="none" spellcheck="false" />
           </div>
         {/if}
         {#if settingsError}<p class="form-error" role="alert">{settingsError}</p>{/if}
@@ -734,7 +1246,7 @@
     <div class="settings-grid">
       <div class="field">
         <label for="model">模型 ID</label>
-        <input id="model" list="available-models" bind:value={prefs.model} placeholder="按供应商默认"
+        <input id="model" list="available-models" bind:value={prefs.model} placeholder="跟随 Codex 配置"
           spellcheck="false" oninput={() => { prefs.effort = ""; }} />
         <datalist id="available-models">
           {#each models as model}
@@ -744,8 +1256,11 @@
       </div>
       <div class="field">
         <label for="effort">推理强度</label>
-        <select id="effort" bind:value={prefs.effort} disabled={!effortOptions.length}>
-          <option value="">按模型默认</option>
+        <select id="effort" bind:value={prefs.effort}>
+          <option value="">跟随 Codex 配置</option>
+          {#if prefs.effort && !effortOptions.includes(prefs.effort)}
+            <option value={prefs.effort}>{prefs.effort}</option>
+          {/if}
           {#each effortOptions as effort}
             <option value={effort}>{effort}</option>
           {/each}
@@ -754,6 +1269,7 @@
       <div class="field">
         <label for="sandbox">沙箱</label>
         <select id="sandbox" bind:value={prefs.sandbox}>
+          <option value="">跟随 Codex 配置</option>
           <option value="read-only">只读</option>
           <option value="workspace-write">工作区可写</option>
         </select>
@@ -775,6 +1291,24 @@
     <h1 id="diff-title">文件变更</h1>
     <form method="dialog"><button type="submit" class="quiet">关闭</button></form>
   </header>
-  <pre class="diff">{#each diff.split("\n") as line}<span class:added={line.startsWith("+") && !line.startsWith("+++")}
-    class:removed={line.startsWith("-") && !line.startsWith("---")}>{line + "\n"}</span>{/each}</pre>
+  {#if selectedDiff}
+    <ul class="diff-files" aria-label="变更文件">
+      {#each diffFiles as file, index}
+        <li>
+          <button type="button" aria-pressed={selectedDiff === file} onclick={() => { diffIndex = index; }}>
+            <code>{file.path || "未命名文件"}</code>
+            <span class="diff-counts"><span class="diff-added">+{file.added}</span><span class="diff-removed">−{file.removed}</span></span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+    <DiffView diff={selectedDiff.diff} />
+  {/if}
 </dialog>
+
+{#if activeQuestion}
+  {#key activeQuestion}
+    <QuestionDialog questions={activeQuestion.questions} bind:open={questionOpen}
+      sending={questionSending} error={questionError} onanswer={answerQuestion} />
+  {/key}
+{/if}

@@ -135,7 +135,9 @@ fn stop_codex(generation: u32, process: State<'_, CodexProcess>) -> Result<(), S
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(CodexProcess::default())
         .invoke_handler(tauri::generate_handler![
             start_codex,

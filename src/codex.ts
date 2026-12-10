@@ -18,6 +18,8 @@ export type Providers = { data: Provider[]; defaultProviderId: string };
 export type Model = {
   model: string;
   displayName: string;
+  isDefault?: boolean;
+  defaultReasoningEffort?: string;
   supportedReasoningEfforts: Array<{ reasoningEffort: string }>;
 };
 
@@ -29,13 +31,23 @@ export type Thread = {
   preview: string;
   modelProvider: string;
   model: string | null;
+  status?: { type: string };
 };
 
-export type ThreadSession = { thread: Thread; model: string; modelProvider: string };
+export type ThreadSession = {
+  thread: Thread;
+  model: string;
+  modelProvider: string;
+  approvalPolicy?: unknown;
+  sandbox?: JsonObject;
+  reasoningEffort?: string | null;
+  collaborationMode?: { mode: "default" | "plan" } | null;
+};
 
 export type Turn = {
   id: string;
   items: JsonObject[];
+  startedAt?: number | null;
   status: "inProgress" | "completed" | "interrupted" | "failed";
   error?: { message: string } | null;
 };
@@ -43,6 +55,13 @@ export type Turn = {
 export type Initialization = { userAgent: string; codexHome: string };
 
 export type ServerEvent = { method: string; params: JsonObject; id?: RequestId };
+
+export class CodexResponseError extends Error {
+  constructor(message: string, readonly code: unknown) {
+    super(message);
+    this.name = "CodexResponseError";
+  }
+}
 
 type Output =
   | { type: "message"; message: JsonObject }
@@ -94,7 +113,7 @@ export class CodexClient {
     await invoke("start_codex", { binary, generation: this.generation, output });
     const result = await this.request<Initialization>("initialize", {
       clientInfo: { name: "rilldesk", title: "RillDesk", version: "0.1.0" },
-      capabilities: { experimentalApi: false },
+      capabilities: { experimentalApi: true },
     });
     await this.send({ method: "initialized", params: {} });
     return result;
@@ -149,7 +168,8 @@ export class CodexClient {
     const request = this.takePending(id);
     if (!request) return;
     if (message.error) {
-      request.reject(new Error(string(object(message.error).message) || "Codex 返回了错误。"));
+      const { message: description, code } = object(message.error);
+      request.reject(new CodexResponseError(string(description) || "Codex 返回了错误。", code));
     } else {
       request.resolve(message.result);
     }
