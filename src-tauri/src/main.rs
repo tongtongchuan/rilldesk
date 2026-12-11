@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod workspace;
+
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -135,12 +137,15 @@ fn stop_codex(generation: u32, process: State<'_, CodexProcess>) -> Result<(), S
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(CodexProcess::default())
         .invoke_handler(tauri::generate_handler![
             start_codex,
             send_codex,
-            stop_codex
+            stop_codex,
+            workspace::workspace_paths
         ])
         .build(tauri::generate_context!())
         .expect("failed to build desktop app")
