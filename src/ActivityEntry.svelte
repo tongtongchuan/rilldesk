@@ -1,5 +1,6 @@
 <script lang="ts">
   import DiffView from "./DiffView.svelte";
+  import { fileChangeLabel } from "./diffs";
   import MarkdownMessage from "./MarkdownMessage.svelte";
   import { activityLabels, type Activity } from "./conversation-items";
 
@@ -70,7 +71,7 @@
       {#if entry.output}<pre aria-label="工具输出">{entry.output}</pre>{/if}
       {#each entry.changes ?? [] as change}
         <details class="file-entry">
-          <summary><code>{change.path || "未命名文件"}</code></summary>
+          <summary><code>{fileChangeLabel(change)}</code></summary>
           {#if change.diff}<DiffView diff={change.diff} kind={change.kind} />{/if}
         </details>
       {/each}

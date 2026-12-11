@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod workspace;
+
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -142,7 +144,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             start_codex,
             send_codex,
-            stop_codex
+            stop_codex,
+            workspace::workspace_paths
         ])
         .build(tauri::generate_context!())
         .expect("failed to build desktop app")

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { isTauri } from "@tauri-apps/api/core";
+  import { invoke, isTauri } from "@tauri-apps/api/core";
   import { open } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
   import ActivityEntry from "./ActivityEntry.svelte";
@@ -16,13 +16,15 @@
 
   import { approvalRequest, approvalResponse, type Approval } from "./approval-requests";
   import { automaticReview, entryFrom, fileChanges, planProgress, type Entry, type MessageEntry } from "./conversation-items";
-  import { diffLines, splitDiff } from "./diffs";
+  import { diffLines, fileChangeLabel, splitDiff } from "./diffs";
   import { toolQuestions, type Answer, type Question, type QuestionRequest } from "./questions";
   import {
-    effectiveSettings, resolveSetting, sessionSettingRows, type Preferences, type WorkspaceConfig,
+    effectiveSettings, resolveSetting, sessionSettingRows, type Preferences, type WorkspaceConfig, type WorkspacePaths,
   } from "./workspace-config";
 
   type WorkspaceActivity = { draft: string; threadId: string | null };
+  type SessionSelection = { kind: "latest" } | { kind: "new" } | { kind: "saved"; id: string };
+  type TurnResult = Exclude<Turn["status"], "inProgress">;
   type SavedSettings = {
     binary: string;
     workspace: string;
@@ -63,12 +65,13 @@
 
   const saved = loadSettings();
 
-  function savedThreadId(path: string): string | null {
-    if (!path) return "";
+  function savedSession(path: string): SessionSelection {
+    if (!path) return { kind: "new" };
     const id = saved.activity[path]?.threadId;
-    if (typeof id === "string") return id;
+    if (typeof id === "string") return id ? { kind: "saved", id } : { kind: "new" };
     // An older preferences record has never stored an explicit session choice.
-    return id === null || path === saved.workspace || Object.hasOwn(saved.workspaces, path) ? null : "";
+    if (id === null || path === saved.workspace || Object.hasOwn(saved.workspaces, path)) return { kind: "latest" };
+    return { kind: "new" };
   }
   let binary = $state(saved.binary);
   let workspace = $state(saved.workspace);
@@ -99,7 +102,7 @@
   let sessionMode: Preferences["mode"] = "default";
   let attachedThreadId = $state("");
   let openingThreadId = "";
-  let rememberedThreadId = $state(savedThreadId(saved.workspace));
+  let sessionSelection = $state<SessionSelection>(savedSession(saved.workspace));
   let historyCursor = $state<string | null>(null);
   let loadingHistory = $state(false);
   let historyRequest = 0;
@@ -114,7 +117,7 @@
   let questionError = $state("");
   let submittedQuestionId = $state("");
   let activeTurn = $state<{ id: string; startedAt: number } | null>(null);
-  let lastTurnStatus = $state<Turn["status"] | null>(null);
+  let lastTurnStatus = $state<TurnResult | null>(null);
   let turnEvents = 0;
   let submitting = $state(false);
   let interrupting = $state(false);
@@ -150,7 +153,8 @@
     if (lastTurnStatus === "interrupted") return "本轮已停止";
     return lastTurnStatus === "failed" ? "本轮失败" : "";
   });
-  const threadReady = $derived(rememberedThreadId !== null && (!rememberedThreadId || rememberedThreadId === attachedThreadId));
+  const threadReady = $derived(sessionSelection.kind === "new"
+    || (sessionSelection.kind === "saved" && sessionSelection.id === attachedThreadId));
   const providerSelection = $derived(resolveSetting(config, "model_provider", prefs.providerId, defaultProviderId));
   const providerId = $derived(providerSelection.value);
   const selectedProvider = $derived(providers.find((provider) => provider.id === providerId));
@@ -172,7 +176,7 @@
     const live = splitDiff(turnDiff);
     const recorded = timeline.flatMap((item) =>
       item.kind === "tool" && item.status === "completed" ? item.changes ?? [] : []);
-    const files = live.length ? live : recorded.filter(({ path, diff }) => path || diff);
+    const files = live.length ? live : recorded.filter(({ path, movePath, diff }) => path || movePath || diff);
     return files.map((file) => {
       const lines = diffLines(file.diff, file.kind);
       return {
@@ -205,7 +209,9 @@
 
   function persistWorkspace() {
     saved.workspaces[workspace] = { ...prefs };
-    saved.activity[workspace] = { draft: prompt, threadId: rememberedThreadId };
+    const threadId = sessionSelection.kind === "saved" ? sessionSelection.id
+      : sessionSelection.kind === "latest" ? null : "";
+    saved.activity[workspace] = { draft: prompt, threadId };
     localStorage.setItem(settingsKey, JSON.stringify({
       binary, workspace, workspaces: saved.workspaces, activity: saved.activity,
     }));
@@ -246,10 +252,8 @@
         if (client !== next) return;
         connection = null;
         attachedThreadId = "";
-        finishActivities(currentTurn, "interrupted");
-        activeTurn = null;
+        settleTurn(currentTurn, currentTurn ? "interrupted" : lastTurnStatus);
         endPendingReviews();
-        interrupting = false;
         failure = reason;
       },
     );
@@ -285,18 +289,26 @@
     configError = "";
     if (!connection || !currentClient || !cwd) return;
     try {
-      const [response, requirements] = await Promise.all([
+      const [response, constraints, paths] = await Promise.all([
         currentClient.request<WorkspaceConfig>("config/read", { cwd, includeLayers: false }),
-        currentClient.request<{ requirements: { allowedApprovalPolicies?: unknown[] | null } | null }>(
-          "configRequirements/read",
-        ).catch(() => undefined),
+        currentClient.request<{ requirements: {
+          allowedApprovalPolicies?: unknown[] | null;
+          allowedSandboxModes?: unknown[] | null;
+          allowedWindowsSandboxImplementations?: unknown[] | null;
+        } | null }>("configRequirements/read").catch(() => undefined),
+        invoke<WorkspacePaths>("workspace_paths", { cwd }).catch(() => undefined),
       ]);
       if (configRequest === request && workspace === cwd && client === currentClient) {
-        const { model_provider, model, model_reasoning_effort, sandbox_mode, default_permissions, approval_policy, projects } = response.config;
+        const {
+          model_provider, model, model_reasoning_effort, sandbox_mode, default_permissions, approval_policy, projects, windows, features,
+        } = response.config;
         config = {
-          cwd, config: { model_provider, model, model_reasoning_effort, sandbox_mode, default_permissions, approval_policy, projects },
+          paths,
+          config: { model_provider, model, model_reasoning_effort, sandbox_mode, default_permissions, approval_policy, projects, windows, features },
           origins: response.origins,
-          approvalRequirements: requirements ? requirements.requirements?.allowedApprovalPolicies ?? null : undefined,
+          approvalRequirements: constraints ? constraints.requirements?.allowedApprovalPolicies ?? null : undefined,
+          sandboxRequirements: constraints ? constraints.requirements?.allowedSandboxModes ?? null : undefined,
+          windowsSandboxRequirements: constraints ? constraints.requirements?.allowedWindowsSandboxImplementations ?? null : undefined,
         };
       }
     } catch (error) {
@@ -371,7 +383,7 @@
       workspace = path;
       prefs = { ...defaults, ...saved.workspaces[""], ...saved.workspaces[path] };
       prompt = string(saved.activity[path]?.draft);
-      rememberedThreadId = savedThreadId(path);
+      sessionSelection = savedSession(path);
       threads = [];
       threadsCursor = null;
       config = null;
@@ -410,7 +422,7 @@
   function newThread() {
     if (busy || connecting) return;
     clearThread();
-    rememberedThreadId = "";
+    sessionSelection = { kind: "new" };
     failure = "";
     composer?.focus();
   }
@@ -425,19 +437,22 @@
     sessionSettings = { sandbox, approvalPolicy, reasoningEffort };
     sessionMode = session.collaborationMode?.mode ?? "default";
     attachedThreadId = session.thread.id;
-    rememberedThreadId = session.thread.id;
+    sessionSelection = { kind: "saved", id: session.thread.id };
   }
 
   async function refreshWorkspaceThreads() {
     const cwd = workspace;
     const currentClient = client;
     const listing = refreshThreads();
-    if (rememberedThreadId === null) {
+    if (sessionSelection.kind === "latest") {
       const sessions = await listing;
       if (cwd !== workspace || currentClient !== client || !connection) return;
-      if (rememberedThreadId === null && sessions) rememberedThreadId = sessions[0]?.id ?? "";
+      if (sessionSelection.kind === "latest" && sessions) {
+        const latest = sessions[0];
+        sessionSelection = latest ? { kind: "saved", id: latest.id } : { kind: "new" };
+      }
     }
-    await Promise.all([listing, rememberedThreadId ? resumeThread(rememberedThreadId) : undefined]);
+    await Promise.all([listing, sessionSelection.kind === "saved" ? resumeThread(sessionSelection.id) : undefined]);
   }
 
   async function resumeThread(id: string) {
@@ -587,6 +602,18 @@
     }
   }
 
+  function settleTurn(id: string, status: TurnResult | null) {
+    if (id) {
+      finishActivities(id, status === "interrupted" ? "interrupted" : "ended");
+      endPendingReviews(id);
+    }
+    if (!currentTurn || currentTurn === id) {
+      activeTurn = null;
+      interrupting = false;
+      lastTurnStatus = status;
+    }
+  }
+
   function storeEntry(entry: Entry) {
     const previous = timeline.findIndex(({ id }) => id === entry.id);
     if (previous === -1) {
@@ -662,14 +689,11 @@
         turnEvents++;
         const turn = object(params.turn);
         const completedId = string(turn.id);
-        if (completedId === currentTurn || !currentTurn) {
-          activeTurn = null;
-          interrupting = false;
-          lastTurnStatus = turn.status === "failed" || turn.status === "interrupted" ? turn.status : "completed";
-          if (turn.status === "failed") failure = string(object(turn.error).message) || "Codex 执行失败。";
+        const status = turn.status === "failed" || turn.status === "interrupted" ? turn.status : "completed";
+        if ((!currentTurn || completedId === currentTurn) && status === "failed") {
+          failure = string(object(turn.error).message) || "Codex 执行失败。";
         }
-        finishActivities(completedId, turn.status === "interrupted" ? "interrupted" : "ended");
-        endPendingReviews(turn.id);
+        settleTurn(completedId, status);
         void refreshThreads();
         break;
       }
@@ -818,12 +842,7 @@
           });
           if (client !== currentClient || attachedThreadId !== threadId || storedThread.status?.type !== "idle"
             || (currentTurn && currentTurn !== expectedTurnId)) throw error;
-          if (currentTurn === expectedTurnId) {
-            finishActivities(expectedTurnId, "ended");
-            endPendingReviews(expectedTurnId);
-            activeTurn = null;
-            interrupting = false;
-          }
+          if (currentTurn === expectedTurnId) settleTurn(expectedTurnId, null);
         }
       }
     }
@@ -1064,16 +1083,16 @@
                   </button>
                   {#if approval.canAccept}
                     <button type="button" class="primary" disabled={approval.sending}
-                      onclick={() => answerApproval(approval, "accept")}>{approval.permissions ? "批准本轮" : "批准一次"}</button>
+                      onclick={() => answerApproval(approval, "accept")}>{approval.kind === "permissions" ? "批准本轮" : "批准一次"}</button>
                   {/if}
                 </div>
               </section>
             {:else}
               <details class="tool-entry">
                 <summary>{approval.label} <strong>{reviewStatuses[approval.status]}</strong>
-                  {#if approval.detail && !approval.permissions}<code>{approval.detail}</code>{/if}
+                  {#if approval.detail && approval.kind === "decision"}<code>{approval.detail}</code>{/if}
                 </summary>
-                {#if approval.permissions}<pre>{approval.detail}</pre>{/if}
+                {#if approval.kind === "permissions"}<pre>{approval.detail}</pre>{/if}
                 {#if approval.cwd}<p class="tool-cwd">工作目录 <code>{approval.cwd}</code></p>{/if}
                 {#if approval.reason}<p class="tool-cwd">{approval.reason}</p>{/if}
               </details>
@@ -1315,7 +1334,7 @@
       {#each diffFiles as file, index}
         <li>
           <button type="button" aria-pressed={selectedDiff === file} onclick={() => { diffIndex = index; }}>
-            <code>{file.path || "未命名文件"}</code>
+            <code>{fileChangeLabel(file)}</code>
             <span class="diff-counts"><span class="diff-added">+{file.added}</span><span class="diff-removed">−{file.removed}</span></span>
           </button>
         </li>

@@ -1,6 +1,11 @@
 export type FileChangeKind = "add" | "delete" | "update";
-export type FileChange = { path: string; diff: string; kind?: FileChangeKind };
+export type FileChange = { path: string; diff: string; kind?: FileChangeKind; movePath?: string };
 export type DiffLine = { text: string; kind: "added" | "removed" | "context" };
+
+export function fileChangeLabel(change: FileChange) {
+  const path = change.path || "未命名文件";
+  return change.movePath ? path + " → " + change.movePath : path;
+}
 
 export function diffLines(diff: string, changeKind?: FileChangeKind): DiffLine[] {
   if (!diff) return [];

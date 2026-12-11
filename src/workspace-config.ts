@@ -9,11 +9,15 @@ export type Preferences = {
   mode: "default" | "plan";
 };
 
+export type WorkspacePaths = { trustPaths: string[]; windows: boolean };
+
 export type WorkspaceConfig = {
   config: JsonObject;
   origins: Record<string, JsonObject>;
-  cwd?: string;
+  paths?: WorkspacePaths;
   approvalRequirements?: unknown[] | null;
+  sandboxRequirements?: unknown[] | null;
+  windowsSandboxRequirements?: unknown[] | null;
 };
 type SettingValue = { value: string; source: string };
 type Setting = SettingValue & { label: string };
@@ -60,24 +64,51 @@ export function resolveSetting(
   return { value: fallback, source: snapshot && fallback ? "Codex 默认" : "" };
 }
 
-function inheritedApproval(snapshot: WorkspaceConfig | null): SettingValue {
-  if (!snapshot?.cwd || snapshot.approvalRequirements === undefined) return { value: "", source: "" };
+function workspaceTrust(snapshot: WorkspaceConfig | null) {
+  if (!snapshot?.paths) return undefined;
+  const { trustPaths, windows } = snapshot.paths;
   const projects = object(snapshot.config.projects);
-  const windows = /^[a-z]:[\\/]|^\\\\/i.test(snapshot.cwd);
-  const normalize = (path: string) => (windows ? path.replace(/\\/g, "/").toLowerCase() : path).replace(/\/+$/, "");
-  const cwd = normalize(snapshot.cwd);
-  const recorded = Object.entries(projects).find(([path]) => normalize(path) === cwd);
-  const explicitlyUntrusted = object(recorded?.[1]).trust_level === "untrusted";
-  // Codex may use a Git repository root when it has no exact cwd entry.
-  if (!recorded && Object.entries(projects).some(([path, project]) =>
-    cwd.startsWith(normalize(path) + "/") && object(project).trust_level === "untrusted")) {
-    return { value: "", source: "" };
+  if (!windows) {
+    const path = trustPaths.find((candidate) => Object.hasOwn(projects, candidate));
+    return path ? string(object(projects[path]).trust_level) : "";
   }
-  const defaultPolicy = explicitlyUntrusted ? "untrusted" : "on-request";
-  const allowed = snapshot.approvalRequirements;
-  if (!allowed || allowed.includes(defaultPolicy)) return { value: defaultPolicy, source: "Codex 默认" };
-  if (allowed.length === 1) return { value: format(allowed[0]), source: "组织配置" };
+
+  // std::fs::canonicalize produces extended-length Windows paths.
+  const normalize = (path: string) => path.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "")
+    .replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  for (const path of trustPaths) {
+    const key = normalize(path);
+    const matched = Object.hasOwn(projects, key) ? key : Object.keys(projects).sort().find((name) => normalize(name) === key);
+    if (matched) return string(object(projects[matched]).trust_level);
+  }
+  return "";
+}
+
+function inheritedSetting(value: string, allowed: unknown[] | null | undefined): SettingValue {
+  if (value && (allowed === null || allowed?.includes(value))) return { value, source: "Codex 默认" };
+  if (allowed?.length === 1) return { value: format(allowed[0]), source: "组织配置" };
   return { value: "", source: "" };
+}
+
+function inheritedSandbox(snapshot: WorkspaceConfig | null, trust: string | undefined): SettingValue {
+  let value = "";
+  if (trust !== undefined) {
+    if (!trust) {
+      value = "read-only";
+    } else if (!snapshot?.paths?.windows) {
+      value = "workspace-write";
+    } else if (snapshot.windowsSandboxRequirements === null) {
+      const mode = string(object(snapshot.config.windows).sandbox);
+      const features = object(snapshot.config.features);
+      const configured = ["elevated", "unelevated", "mxc"].includes(mode);
+      const legacy = features.experimental_windows_sandbox === true
+        || features.enable_experimental_windows_sandbox === true
+        || features.elevated_windows_sandbox === true;
+      if (configured || legacy) value = "workspace-write";
+      else if (features.prefer_mxc !== true) value = "read-only";
+    }
+  }
+  return inheritedSetting(value, snapshot?.sandboxRequirements);
 }
 
 export function effectiveSettings(
@@ -91,15 +122,19 @@ export function effectiveSettings(
   }
 
   const { provider, model, providerName, defaultEffort } = modelSettings;
+  const trust = workspaceTrust(snapshot);
+  const configuredSandbox = resolveSetting(snapshot, "sandbox_mode", prefs.sandbox);
   const configuredApproval = resolveSetting(snapshot, "approval_policy", prefs.approval);
+  const approvalDefault = trust === undefined ? "" : trust === "untrusted" ? "untrusted" : "on-request";
   return [
     row("供应商", { ...provider, value: providerName ?? provider.value }, "按 Codex 默认"),
     row("模型", model, "按供应商默认"),
     row("推理强度", resolveSetting(snapshot, "model_reasoning_effort", prefs.effort, defaultEffort), "按模型默认"),
     prefs.sandbox || !string(snapshot?.config.default_permissions)
-      ? row("沙箱", resolveSetting(snapshot, "sandbox_mode", prefs.sandbox), "由 Codex 解析", sandboxLabels)
+      ? row("沙箱", configuredSandbox.value ? configuredSandbox : inheritedSandbox(snapshot, trust), "由 Codex 解析", sandboxLabels)
       : row("权限配置", resolveSetting(snapshot, "default_permissions", ""), "由 Codex 解析"),
-    row("命令审批", configuredApproval.value ? configuredApproval : inheritedApproval(snapshot), "由 Codex 解析", approvalLabels),
+    row("命令审批", configuredApproval.value ? configuredApproval
+      : inheritedSetting(approvalDefault, snapshot?.approvalRequirements), "由 Codex 解析", approvalLabels),
   ];
 }
 

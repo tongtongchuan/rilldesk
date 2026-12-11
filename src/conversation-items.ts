@@ -73,10 +73,11 @@ function jsonText(value: unknown): string {
 export function fileChanges(value: unknown): FileChange[] {
   if (!Array.isArray(value)) return [];
   return value.map(object).map(({ path, diff, kind }) => {
-    const type = object(kind).type;
+    const { type, move_path } = object(kind);
     return {
       path: string(path), diff: string(diff),
       kind: type === "add" || type === "delete" || type === "update" ? type : undefined,
+      movePath: type === "update" ? string(move_path) : undefined,
     };
   });
 }
