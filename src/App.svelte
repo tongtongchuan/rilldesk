@@ -3,6 +3,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
   import ActivityEntry from "./ActivityEntry.svelte";
+  import ChatIcon from "./ChatIcon.svelte";
   import DiffView from "./DiffView.svelte";
   import MarkdownMessage from "./MarkdownMessage.svelte";
   import QuestionDialog from "./QuestionDialog.svelte";
@@ -201,9 +202,13 @@
     return null;
   });
   const workspaceName = $derived(workspace.split(/[\\/]/).filter(Boolean).at(-1) ?? workspace);
+  const conversationTitle = $derived(thread ? threadTitle(thread) : "新会话");
   const activeProvider = $derived(thread?.modelProvider || providerId);
   const activeModel = $derived(thread ? thread.model : configuredModel);
   const activeProviderName = $derived(providers.find(({ id }) => id === activeProvider)?.name ?? activeProvider);
+  const modelContext = $derived([activeProviderName, activeModel].filter(Boolean).join(" · "));
+  const composerSettings = $derived((thread ? confirmedSettings : workspaceSettings.filter(({ source }) => source))
+    .filter(({ label }) => label === "推理强度" || label === "沙箱" || label === "权限配置"));
   const reviewStatuses = { accepted: "已批准", declined: "已拒绝", cancelled: "已取消", closed: "请求已结束" };
   const cliVersion = $derived(connection?.userAgent.match(/\/(\d+\.\d+\.\d+[\w.-]*)/)?.[1] ?? "");
 
@@ -959,35 +964,39 @@
 
 <a class="skip-link" href="#chat-title">跳到会话</a>
 <div class="desktop">
-  <aside class="sidebar">
+  <aside class="sidebar" aria-label="工作区和会话">
     <header class="brand">
       <span class="brand-icon" aria-hidden="true">›_</span>
       <strong>RillDesk</strong>
     </header>
 
-    <button type="button" class="workspace-select" onclick={chooseWorkspace} disabled={busy || connecting}>
-      <span class="folder-icon" aria-hidden="true"></span>
-      <span class="workspace-label">
-        <strong>{workspaceName || "打开工作区"}</strong>
-        {#if workspace}<small title={workspace}>{workspace}</small>{/if}
-      </span>
-      {#if workspace}<span class="switch-icon" aria-hidden="true">↗</span>{/if}
-    </button>
+    <div class="sidebar-actions">
+      <button type="button" class="workspace-select" onclick={chooseWorkspace} title={workspace || undefined} disabled={busy || connecting}>
+        <ChatIcon name="folder" />
+        <span class="workspace-label">
+          <strong>{workspaceName || "打开工作区"}</strong>
+          {#if workspace}<small>{workspace}</small>{/if}
+        </span>
+        {#if workspace}<ChatIcon name="chevron" class="workspace-chevron" />{/if}
+      </button>
 
-    <button type="button" class="new-session" onclick={newThread} disabled={!workspace || busy || connecting}>
-      <span aria-hidden="true">＋</span> 新会话
-    </button>
+      <button type="button" class="new-session" onclick={newThread} disabled={!workspace || busy || connecting}>
+        <ChatIcon name="plus" /> 新会话
+      </button>
+    </div>
 
     <nav class="sessions" aria-labelledby="sessions-title">
       <h2 id="sessions-title">会话</h2>
       {#if threads.length}
         <ul>
           {#each threads as session (session.id)}
+            {@const title = threadTitle(session)}
             <li>
               <button type="button" class="session" class:selected={thread?.id === session.id}
                 aria-current={thread?.id === session.id ? "true" : undefined}
-                disabled={busy || connecting || !connection} onclick={() => resumeThread(session.id)}>
-                {threadTitle(session)}
+                disabled={busy || connecting || !connection} onclick={() => resumeThread(session.id)} title={title}>
+                <ChatIcon name="conversation" />
+                <span>{title}</span>
               </button>
             </li>
           {/each}
@@ -1005,24 +1014,28 @@
         <span class="status-dot" class:ready={Boolean(connection)}></span>
         <span>{connecting ? "正在连接" : connection ? ("Codex " + cliVersion) : "Codex 未连接"}</span>
       </div>
-      <button type="button" class="quiet settings-trigger" onclick={openSettings}>设置</button>
+      <button type="button" class="quiet settings-trigger" aria-haspopup="dialog" onclick={openSettings}>
+        <ChatIcon name="settings" /> 设置
+      </button>
     </footer>
   </aside>
 
   <main class="conversation">
     <header class="topbar">
       <div class="conversation-title">
-        <h1 id="chat-title" tabindex="-1">{thread ? threadTitle(thread) : "新会话"}</h1>
-        {#if activeProviderName}
-          <p>{activeProviderName}{activeModel ? " · " + activeModel : ""}</p>
-        {/if}
+        <h1 id="chat-title" tabindex="-1" title={conversationTitle}>{conversationTitle}</h1>
+        {#if workspaceName}<p class="conversation-workspace" title={workspace}>{workspaceName}</p>{/if}
       </div>
       <div class="conversation-actions">
         {#if workspace}
-          <button type="button" class="quiet" onclick={openSettings}>工作区设置</button>
+          <button type="button" class="quiet" aria-haspopup="dialog" title="工作区设置" onclick={openSettings}>
+            <ChatIcon name="settings" /> <span>工作区设置</span>
+          </button>
         {/if}
         {#if diffFiles.length}
-          <button type="button" class="secondary" onclick={openDiff}>查看变更</button>
+          <button type="button" class="secondary" aria-haspopup="dialog" onclick={openDiff}>
+            <ChatIcon name="diff" /> <span>查看变更</span>
+          </button>
         {/if}
       </div>
     </header>
@@ -1037,8 +1050,6 @@
             {#if !workspace}
               <p>打开项目文件夹，在本地使用 Codex。</p>
               <button type="button" class="primary" onclick={chooseWorkspace}>选择文件夹</button>
-            {:else if connection && !switching}
-              <p>在下方输入任务。可在设置中为这个工作区选择模型和权限。</p>
             {/if}
           </div>
         {:else}
@@ -1051,7 +1062,8 @@
             {#if "status" in entry}
               <ActivityEntry {entry} />
             {:else}
-              <article class="message" class:user={entry.kind === "user"} aria-label={entry.kind === "user" ? "用户消息" : undefined}>
+              <article class="message" class:user={entry.kind === "user"} class:plan-message={entry.kind === "plan"}
+                aria-label={entry.kind === "user" ? "用户消息" : undefined}>
                 {#if entry.kind === "user"}
                   <div class="message-body">{entry.text || "…"}</div>
                 {:else}
@@ -1072,7 +1084,7 @@
           {#each approvals as approval (approval.key)}
             {#if approval.status === "pending"}
               <section class="approval">
-                <h2>{approval.label}</h2>
+                <h2><ChatIcon name="shield" /> {approval.label}</h2>
                 {#if approval.detail}<pre>{approval.detail}</pre>{/if}
                 {#if approval.cwd}<p class="tool-cwd">工作目录 <code>{approval.cwd}</code></p>{/if}
                 {#if approval.reason}<p>{approval.reason}</p>{/if}
@@ -1088,13 +1100,23 @@
                 </div>
               </section>
             {:else}
-              <details class="tool-entry">
-                <summary>{approval.label} <strong>{reviewStatuses[approval.status]}</strong>
-                  {#if approval.detail && approval.kind === "decision"}<code>{approval.detail}</code>{/if}
+              <details class="activity-entry">
+                <summary class="activity-summary">
+                  <ChatIcon name="shield" />
+                  <span class="activity-heading">
+                    <span>{approval.label}</span>
+                    {#if approval.detail && approval.kind === "decision"}
+                      <span class="activity-preview" title={approval.detail}>{approval.detail}</span>
+                    {/if}
+                  </span>
+                  <small class="activity-status">{reviewStatuses[approval.status]}</small>
+                  <ChatIcon name="chevron" class="activity-chevron" />
                 </summary>
-                {#if approval.kind === "permissions"}<pre>{approval.detail}</pre>{/if}
-                {#if approval.cwd}<p class="tool-cwd">工作目录 <code>{approval.cwd}</code></p>{/if}
-                {#if approval.reason}<p class="tool-cwd">{approval.reason}</p>{/if}
+                <div class="activity-content">
+                  {#if approval.kind === "permissions"}<pre>{approval.detail}</pre>{/if}
+                  {#if approval.cwd}<p class="tool-cwd">工作目录 <code>{approval.cwd}</code></p>{/if}
+                  {#if approval.reason}<p class="tool-cwd">{approval.reason}</p>{/if}
+                </div>
               </details>
             {/if}
           {/each}
@@ -1124,9 +1146,11 @@
             {/each}
           </div>
         {/if}
+        <TurnStatus label={workLabel} startedAt={activeTurn?.startedAt ?? null}
+          active={Boolean(workLabel && (submitting || switching || (currentTurn && !waitingForQuestion && !waitingForApproval)))} />
         <form class="composer" onsubmit={(event) => { event.preventDefault(); void sendPrompt(); }}>
           <label class="visually-hidden" for="prompt">输入任务</label>
-          <textarea id="prompt" rows="3" bind:this={composer} bind:value={prompt}
+          <textarea id="prompt" rows="2" bind:this={composer} bind:value={prompt}
             placeholder={workspace ? "让 Codex 做什么？" : "打开工作区后开始会话"}
             disabled={!workspace}
             onkeydown={(event) => {
@@ -1137,20 +1161,41 @@
             }}></textarea>
           <div class="composer-actions">
             <div class="composer-context">
+              {#if modelContext}
+                <span class="composer-detail composer-model" title={modelContext}>
+                  <ChatIcon name="model" />
+                  <span class="detail-text">
+                    {#if activeProviderName && activeModel}<span class="composer-provider">{activeProviderName} · </span>{/if}
+                    {activeModel || activeProviderName}
+                  </span>
+                </span>
+              {/if}
+              {#each composerSettings as { label, value } (label)}
+                <span class="composer-detail composer-setting" title={label + " · " + value}>
+                  <ChatIcon name={label === "推理强度" ? "reasoning" : "shield"} />
+                  <span class="visually-hidden">{label} </span><span class="detail-text">{value}</span>
+                </span>
+              {/each}
               <div class="mode-control">
+                <ChatIcon name="plan" />
                 <label class="visually-hidden" for="turn-mode">会话模式</label>
                 <select id="turn-mode" bind:value={prefs.mode} disabled={!workspace || busy}>
                   <option value="default">默认模式</option>
                   <option value="plan">计划模式</option>
                 </select>
+                <ChatIcon name="chevron" class="mode-chevron" />
               </div>
-              <TurnStatus label={workLabel} startedAt={activeTurn?.startedAt ?? null}
-                active={Boolean(workLabel && (submitting || switching || (currentTurn && !waitingForQuestion && !waitingForApproval)))} />
             </div>
             {#if currentTurn}
-              <button type="button" class="secondary" disabled={interrupting} onclick={interrupt}>停止</button>
+              <button type="button" class="composer-submit" disabled={interrupting} onclick={interrupt}>
+                <ChatIcon name="stop" /> 停止
+              </button>
             {:else}
-              <button type="submit" class="primary" disabled={busy || !workspace || !connection || !threadReady || !prompt.trim()}>发送</button>
+              {#if workspace}<kbd class="composer-shortcut" aria-hidden="true">Ctrl / ⌘ + ↵</kbd>{/if}
+              <button type="submit" class="composer-submit" aria-keyshortcuts="Control+Enter Meta+Enter"
+                disabled={busy || !workspace || !connection || !threadReady || !prompt.trim()}>
+                <ChatIcon name="send" /> 发送
+              </button>
             {/if}
           </div>
         </form>

@@ -13,7 +13,7 @@
   });
 </script>
 
-<div class="turn-status" class:active>
+<div class="turn-status" class:visible={Boolean(label)} class:active>
   <span role="status">{#if label}<span class="turn-status-dot" aria-hidden="true"></span>{label}{/if}</span>
   {#if startedAt !== null && label}<time class="turn-elapsed" datetime={"PT" + seconds + "S"} aria-live="off">{elapsed}</time>{/if}
 </div>
