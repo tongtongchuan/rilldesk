@@ -391,14 +391,12 @@ button.composer-submit .chat-icon { inline-size: .95rem; block-size: .95rem; }
   margin-block-end: .6rem;
   font-size: .87rem;
 }
-.error-banner p {
-  flex: 1;
-  min-inline-size: 0;
+.error-banner p, .pending-questions {
   max-block-size: min(8rem, 16dvh);
   overflow: auto;
-  overflow-wrap: anywhere;
   overscroll-behavior: contain;
 }
+.error-banner p { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
 .error-banner button { flex: none; }
 
 dialog {
@@ -592,7 +590,14 @@ dialog::backdrop { background: #0b142978; overflow: hidden; overscroll-behavior:
 .diff-added { color: var(--ok); }
 .diff-removed { color: var(--error); }
 
-.pending-questions { display: flex; flex-wrap: wrap; gap: .35rem; margin-block-end: .45rem; }
+.pending-questions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin-block-end: .45rem;
+}
+.pending-questions button { max-inline-size: 100%; overflow-wrap: anywhere; }
+.pending-questions button:focus-visible { outline-offset: -2px; }
 .pending-questions button, .message-question { color: var(--accent); }
 .message-question { margin-block-start: .5rem; }
 .question-fields {

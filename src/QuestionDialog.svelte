@@ -35,7 +35,11 @@
   }
 </script>
 
-<dialog class="question-dialog" bind:this={dialog} aria-labelledby="question-title" onclose={() => { open = false; }}>
+<dialog class="question-dialog" bind:this={dialog} aria-labelledby="question-title"
+  onclose={({ currentTarget }) => {
+    // The close event can arrive after another question opens or this one reopens.
+    if (currentTarget.isConnected && !currentTarget.open) open = false;
+  }}>
   <header class="dialog-header">
     <!-- svelte-ignore a11y_autofocus (announce the modal title before its inputs) -->
     <h1 id="question-title" tabindex="-1" autofocus>Codex 的问题</h1>

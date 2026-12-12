@@ -105,6 +105,9 @@
   let threadsCursor = $state<string | null>(null);
   let activeSession = $state<ThreadSession | null>(null);
   const thread = $derived(activeSession?.thread ?? null);
+  let pendingMode = $state<Preferences["mode"] | null>(null);
+  const sessionMode = $derived(activeSession?.collaborationMode?.mode ?? "default");
+  const turnMode = $derived(pendingMode ?? (activeSession ? sessionMode : prefs.mode));
   let attachedThreadId = $state("");
   let openingThreadId = "";
   let sessionSelection = $state<SessionSelection>(savedSession(saved.workspace));
@@ -218,7 +221,8 @@
   const modelContext = $derived([activeProviderName, activeModel].filter(Boolean).join(" · "));
   const composerSettings = $derived((thread ? confirmedSettings : workspaceSettings).flatMap((setting) => {
     const icon = composerSettingIcons[setting.id];
-    return icon && (thread || setting.source) ? [{ ...setting, icon }] : [];
+    const showDefaultEffort = setting.id === "effort" && Boolean(workspace);
+    return icon && (thread || setting.source || showDefaultEffort) ? [{ ...setting, icon }] : [];
   }));
   const reviewStatuses = { accepted: "已批准", declined: "已拒绝", cancelled: "已取消", closed: "请求已结束" };
   const cliVersion = $derived(connection?.userAgent.match(/\/(\d+\.\d+\.\d+[\w.-]*)/)?.[1] ?? "");
@@ -369,6 +373,12 @@
     void refreshModels();
   }
 
+  function selectMode(mode: string) {
+    if (mode !== "default" && mode !== "plan") return;
+    prefs.mode = mode;
+    pendingMode = activeSession && mode === sessionMode ? null : mode;
+  }
+
   async function refreshThreads(cursor: string | null = null) {
     const cwd = workspace;
     const connectionAtRequest = client;
@@ -420,6 +430,7 @@
     }
     attachedThreadId = "";
     activeSession = null;
+    pendingMode = null;
     timeline = [];
     submittedQuestionId = "";
     approvals = [];
@@ -559,11 +570,13 @@
         const session = await currentClient.request<ThreadSession>("thread/start", params);
         if (client !== currentClient || !connection) return false;
         rememberThread(session);
+        // A new thread has no mode until its first turn. Resumed threads follow Codex.
+        if (!session.collaborationMode && prefs.mode !== sessionMode) pendingMode = prefs.mode;
       }
       const params: JsonObject = { threadId: attachedThreadId, input: [{ type: "text", text, text_elements: [] }] };
-      const mode = prefs.mode;
+      const mode = turnMode;
       const session = activeSession;
-      if (session?.model && mode !== (session.collaborationMode?.mode ?? "default")) {
+      if (session?.model && mode !== sessionMode) {
         params.collaborationMode = {
           mode, settings: {
             model: session.model, reasoning_effort: session.reasoningEffort ?? null, developer_instructions: null,
@@ -577,6 +590,7 @@
         startTurnActivity(turn.id, turn.startedAt);
       }
       if (session && activeSession === session && params.collaborationMode) session.collaborationMode = { mode };
+      pendingMode = null;
       if (answer === undefined && prompt === draft) prompt = "";
       return true;
     } catch (error) {
@@ -1179,7 +1193,8 @@
               <div class="mode-control">
                 <ChatIcon name="plan" />
                 <label class="visually-hidden" for="turn-mode">会话模式</label>
-                <select id="turn-mode" bind:value={prefs.mode} disabled={!workspace || busy}>
+                <select id="turn-mode" value={turnMode} onchange={(event) => selectMode(event.currentTarget.value)}
+                  disabled={!workspace || busy}>
                   <option value="default">默认模式</option>
                   <option value="plan">计划模式</option>
                 </select>
