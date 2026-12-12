@@ -1,0 +1,45 @@
+.approval {
+  margin-block: .68rem;
+  border-inline-start: 3px solid var(--accent);
+}
+.approval h2 { display: flex; align-items: center; gap: .45rem; font-size: .95rem; margin-block-end: .45rem; }
+.approval h2 .chat-icon { color: var(--accent); }
+.approval p { color: var(--muted); margin-block: .5rem; }
+
+.pending-questions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin-block-end: .45rem;
+}
+.pending-questions button { max-inline-size: 100%; overflow-wrap: anywhere; }
+.pending-questions button:focus-visible { outline-offset: -2px; }
+.pending-questions button, .message-question { color: var(--accent); }
+.message-question { margin-block-start: .5rem; }
+.question-fields {
+  min-inline-size: 0;
+  margin: .85rem 0;
+  padding: .35rem 0 .08rem;
+  border: 0;
+}
+.question-fields legend { padding: 0; font-weight: 600; overflow-wrap: anywhere; }
+.question-option {
+  display: flex;
+  gap: .58rem;
+  align-items: flex-start;
+  margin-block-start: .3rem;
+  padding: .47rem .65rem;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+  cursor: pointer;
+}
+.question-option:has(input:checked) { background: var(--accent-soft); border-color: var(--accent); }
+.question-option input { flex: none; inline-size: auto; margin: .28rem 0 0; accent-color: var(--accent); }
+.question-option small, .question-fields legend small {
+  display: block;
+  color: var(--muted);
+  font-weight: 400;
+}
+.question-answer { display: block; margin-block: .38rem .22rem; color: var(--muted); font-size: .85rem; }
+.question-dialog textarea { display: block; resize: vertical; }
+.question-dialog .action-row { margin-block-start: .75rem; }

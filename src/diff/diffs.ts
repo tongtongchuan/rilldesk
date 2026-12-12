@@ -1,10 +1,20 @@
 export type FileChangeKind = "add" | "delete" | "update";
 export type FileChange = { path: string; diff: string; kind?: FileChangeKind; movePath?: string };
+export type ChangeSummary = FileChange & { added: number; removed: number };
 export type DiffLine = { text: string; kind: "added" | "removed" | "context" };
 
 export function fileChangeLabel(change: FileChange) {
   const path = change.path || "未命名文件";
   return change.movePath ? path + " → " + change.movePath : path;
+}
+
+export function summarizeChange(file: FileChange): ChangeSummary {
+  const lines = diffLines(file.diff, file.kind);
+  return {
+    ...file,
+    added: lines.filter(({ kind }) => kind === "added").length,
+    removed: lines.filter(({ kind }) => kind === "removed").length,
+  };
 }
 
 export function diffLines(diff: string, changeKind?: FileChangeKind): DiffLine[] {

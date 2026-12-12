@@ -1,0 +1,27 @@
+.diff-dialog { inline-size: min(57rem, calc(100% - 2rem)); }
+.diff-scroll { max-block-size: 54dvh; overflow: auto; }
+.diff { white-space: pre; padding-block-start: .65rem; }
+.diff span { display: block; min-inline-size: max-content; }
+.diff span.added { background: var(--added); }
+.diff span.removed { background: var(--removed); }
+
+.diff-files {
+  display: grid;
+  gap: .2rem;
+  max-block-size: 10rem;
+  overflow: auto;
+  margin: .65rem 0 .45rem;
+  padding: .18rem;
+  list-style: none;
+}
+.diff-files button {
+  display: flex;
+  gap: .6rem;
+  justify-content: space-between;
+  inline-size: 100%;
+  text-align: start;
+}
+.diff-files button[aria-pressed="true"] { background: var(--accent-soft); }
+.diff-counts { display: flex; gap: .5rem; align-items: baseline; flex: none; font-family: var(--mono); }
+.diff-added { color: var(--ok); }
+.diff-removed { color: var(--error); }

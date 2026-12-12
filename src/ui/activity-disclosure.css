@@ -1,0 +1,67 @@
+.activity-entry { min-inline-size: 0; }
+.activity-summary {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: .2rem .56rem;
+  min-block-size: 2.03rem;
+  padding: .37rem .46rem;
+  border-radius: .45rem;
+  color: var(--muted);
+  font-size: .89rem;
+  line-height: 1.45;
+  list-style: none;
+  cursor: pointer;
+}
+.activity-summary::-webkit-details-marker { display: none; }
+.activity-summary:focus-visible { outline-offset: -2px; }
+.activity-summary:is(:hover, :focus-visible), .activity-entry[open] > .activity-summary { background: var(--panel); }
+.activity-summary > .chat-icon { margin-block-start: .12rem; inline-size: 1rem; block-size: 1rem; }
+.activity-summary .activity-chevron { inline-size: .8rem; opacity: .8; }
+.activity-entry[open] > .activity-summary .activity-chevron { transform: rotate(90deg); }
+.activity-heading {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  min-inline-size: 0;
+  gap: .55rem;
+}
+.activity-heading > :first-child { flex: none; font-weight: 610; }
+.activity-preview {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activity-status { flex: none; font-size: .76rem; white-space: nowrap; }
+.activity-entry.running .activity-status { color: var(--accent); }
+.activity-entry.failed .activity-status { color: var(--error); }
+.activity-entry[open] .activity-preview { overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
+.activity-entry[open].hide-preview-when-open > .activity-summary .activity-preview { display: none; }
+.activity-progress {
+  flex-basis: 100%;
+  padding-inline-start: 1.56rem;
+  overflow-wrap: anywhere;
+  font-size: .8rem;
+}
+.activity-content {
+  margin: .26rem 0 .55rem 1.8rem;
+  padding: .65rem .8rem;
+  border: 1px solid var(--line);
+  border-radius: .58rem;
+  background: var(--panel);
+  font-size: .88rem;
+  overflow-wrap: anywhere;
+}
+.activity-content:empty { display: none; }
+.activity-content > * + * { margin-block-start: .42rem; }
+.activity-content > pre {
+  max-block-size: 15rem;
+  overflow: auto;
+  padding: .5rem .6rem;
+  border-radius: .4rem;
+  background: var(--canvas);
+  font-size: .82rem;
+}
+.tool-cwd { color: var(--muted); font-size: .82rem; }

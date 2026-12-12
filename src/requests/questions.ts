@@ -1,4 +1,4 @@
-import { object, string, type RequestId } from "./codex";
+import { object, string, type RequestId } from "../codex/client";
 
 export type Question = {
   id: string;

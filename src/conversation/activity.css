@@ -1,0 +1,7 @@
+.activity-meta { display: flex; flex-wrap: wrap; gap: .2rem .65rem; }
+.activity-error { color: var(--error); }
+.file-entry > summary { cursor: pointer; }
+.file-entry + .file-entry { padding-block-start: .4rem; border-block-start: 1px solid var(--line); }
+.plan-steps { margin-block: 0; padding-inline-start: 1.3rem; }
+.activity-content > p + .plan-steps { margin-block-start: .42rem; }
+.plan-steps small { margin-inline-start: .35rem; color: var(--muted); }
