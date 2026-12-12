@@ -2,8 +2,9 @@
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import { open } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
+  import ActivityDisclosure from "./ActivityDisclosure.svelte";
   import ActivityEntry from "./ActivityEntry.svelte";
-  import ChatIcon from "./ChatIcon.svelte";
+  import ChatIcon, { type ChatIconName } from "./ChatIcon.svelte";
   import DiffView from "./DiffView.svelte";
   import MarkdownMessage from "./MarkdownMessage.svelte";
   import QuestionDialog from "./QuestionDialog.svelte";
@@ -11,7 +12,7 @@
   import {
     CodexClient, CodexResponseError, errorMessage, object, string,
     type Initialization, type JsonObject, type Model, type Page, type Provider,
-    type Providers, type RequestId, type ServerEvent, type Thread, type ThreadSession, type Turn,
+    type Providers, type RequestId, type ServerEvent, type SessionSettings, type Thread, type ThreadSession, type Turn,
   } from "./codex";
   import { providerPresets, type ProviderPreset } from "./provider-presets";
 
@@ -20,7 +21,8 @@
   import { diffLines, fileChangeLabel, splitDiff } from "./diffs";
   import { toolQuestions, type Answer, type Question, type QuestionRequest } from "./questions";
   import {
-    effectiveSettings, resolveSetting, sessionSettingRows, type Preferences, type WorkspaceConfig, type WorkspacePaths,
+    effectiveSettings, resolveSetting, sessionSettingRows,
+    type Preferences, type SettingId, type WorkspaceConfig, type WorkspacePaths,
   } from "./workspace-config";
 
   type WorkspaceActivity = { draft: string; threadId: string | null };
@@ -47,6 +49,9 @@
 
   const defaults: Preferences = {
     providerId: "", model: "", effort: "", sandbox: "read-only", approval: "on-request", mode: "default",
+  };
+  const composerSettingIcons: Partial<Record<SettingId, ChatIconName>> = {
+    effort: "reasoning", sandbox: "shield", permissionProfile: "shield", approval: "approval",
   };
   const settingsKey = "rilldesk.settings.v1";
 
@@ -99,7 +104,7 @@
   let threads = $state<Thread[]>([]);
   let threadsCursor = $state<string | null>(null);
   let thread = $state<Thread | null>(null);
-  let sessionSettings = $state<Pick<ThreadSession, "approvalPolicy" | "sandbox" | "reasoningEffort">>({});
+  let sessionSettings = $state<SessionSettings>({});
   let sessionMode: Preferences["mode"] = "default";
   let attachedThreadId = $state("");
   let openingThreadId = "";
@@ -170,9 +175,7 @@
     provider: providerSelection, model: modelSelection, providerName: selectedProvider?.name,
     defaultEffort: selectedModel?.defaultReasoningEffort,
   }));
-  const confirmedSettings = $derived(sessionSettingRows(
-    sessionSettings.sandbox, sessionSettings.approvalPolicy, sessionSettings.reasoningEffort,
-  ));
+  const confirmedSettings = $derived(sessionSettingRows(sessionSettings));
   const diffFiles = $derived.by(() => {
     const live = splitDiff(turnDiff);
     const recorded = timeline.flatMap((item) =>
@@ -207,8 +210,10 @@
   const activeModel = $derived(thread ? thread.model : configuredModel);
   const activeProviderName = $derived(providers.find(({ id }) => id === activeProvider)?.name ?? activeProvider);
   const modelContext = $derived([activeProviderName, activeModel].filter(Boolean).join(" · "));
-  const composerSettings = $derived((thread ? confirmedSettings : workspaceSettings.filter(({ source }) => source))
-    .filter(({ label }) => label === "推理强度" || label === "沙箱" || label === "权限配置"));
+  const composerSettings = $derived((thread ? confirmedSettings : workspaceSettings).flatMap((setting) => {
+    const icon = composerSettingIcons[setting.id];
+    return icon && (thread || setting.source) ? [{ ...setting, icon }] : [];
+  }));
   const reviewStatuses = { accepted: "已批准", declined: "已拒绝", cancelled: "已取消", closed: "请求已结束" };
   const cliVersion = $derived(connection?.userAgent.match(/\/(\d+\.\d+\.\d+[\w.-]*)/)?.[1] ?? "");
 
@@ -438,8 +443,8 @@
 
   function rememberThread(session: ThreadSession) {
     thread = { ...session.thread, model: session.model, modelProvider: session.modelProvider };
-    const { sandbox, approvalPolicy, reasoningEffort } = session;
-    sessionSettings = { sandbox, approvalPolicy, reasoningEffort };
+    const { activePermissionProfile, sandbox, approvalPolicy, reasoningEffort } = session;
+    sessionSettings = { activePermissionProfile, sandbox, approvalPolicy, reasoningEffort };
     sessionMode = session.collaborationMode?.mode ?? "default";
     attachedThreadId = session.thread.id;
     sessionSelection = { kind: "saved", id: session.thread.id };
@@ -1100,24 +1105,12 @@
                 </div>
               </section>
             {:else}
-              <details class="activity-entry">
-                <summary class="activity-summary">
-                  <ChatIcon name="shield" />
-                  <span class="activity-heading">
-                    <span>{approval.label}</span>
-                    {#if approval.detail && approval.kind === "decision"}
-                      <span class="activity-preview" title={approval.detail}>{approval.detail}</span>
-                    {/if}
-                  </span>
-                  <small class="activity-status">{reviewStatuses[approval.status]}</small>
-                  <ChatIcon name="chevron" class="activity-chevron" />
-                </summary>
-                <div class="activity-content">
-                  {#if approval.kind === "permissions"}<pre>{approval.detail}</pre>{/if}
-                  {#if approval.cwd}<p class="tool-cwd">工作目录 <code>{approval.cwd}</code></p>{/if}
-                  {#if approval.reason}<p class="tool-cwd">{approval.reason}</p>{/if}
-                </div>
-              </details>
+              <ActivityDisclosure icon="shield" label={approval.label} status={reviewStatuses[approval.status]}
+                preview={approval.kind === "decision" ? approval.detail : undefined}>
+                {#if approval.kind === "permissions"}<pre>{approval.detail}</pre>{/if}
+                {#if approval.cwd}<p class="tool-cwd">工作目录 <code>{approval.cwd}</code></p>{/if}
+                {#if approval.reason}<p class="tool-cwd">{approval.reason}</p>{/if}
+              </ActivityDisclosure>
             {/if}
           {/each}
         {/if}
@@ -1170,9 +1163,9 @@
                   </span>
                 </span>
               {/if}
-              {#each composerSettings as { label, value } (label)}
+              {#each composerSettings as { id, label, value, icon } (id)}
                 <span class="composer-detail composer-setting" title={label + " · " + value}>
-                  <ChatIcon name={label === "推理强度" ? "reasoning" : "shield"} />
+                  <ChatIcon name={icon} />
                   <span class="visually-hidden">{label} </span><span class="detail-text">{value}</span>
                 </span>
               {/each}
@@ -1217,7 +1210,7 @@
       <p class="muted path"><code>{workspace}</code></p>
       <h3>新会话</h3>
       <dl class="effective-settings">
-        {#each workspaceSettings as setting (setting.label)}
+        {#each workspaceSettings as setting (setting.id)}
           <div>
             <dt>{setting.label}</dt>
             <dd>
@@ -1233,7 +1226,7 @@
         <dl class="effective-settings">
           <div><dt>供应商</dt><dd>{activeProviderName}</dd></div>
           <div><dt>模型</dt><dd>{activeModel || "Codex 默认"}</dd></div>
-          {#each confirmedSettings as setting (setting.label)}
+          {#each confirmedSettings as setting (setting.id)}
             <div><dt>{setting.label}</dt><dd>{setting.value}</dd></div>
           {/each}
         </dl>

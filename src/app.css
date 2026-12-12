@@ -370,11 +370,14 @@ button.composer-submit {
 button.composer-submit:enabled:hover { background: var(--send-hover); }
 button.composer-submit:disabled { background: var(--hover); color: var(--muted); opacity: 1; }
 button.composer-submit .chat-icon { inline-size: .95rem; block-size: .95rem; }
-@container (max-width: 37rem) {
-  .composer-setting, .composer-shortcut { display: none; }
+@container (max-width: 40rem) {
+  .composer-actions { flex-wrap: wrap; gap: .15rem .65rem; padding-inline-start: .45rem; }
+  .composer-context { display: contents; }
+  .composer-shortcut { display: none; }
+  button.composer-submit { margin-inline-start: auto; }
 }
 @container (max-width: 21rem) {
-  .composer-context { flex-wrap: nowrap; gap: .46rem; }
+  .composer-actions { column-gap: .46rem; }
   .composer-provider { display: none; }
 }
 .error-banner {
@@ -449,7 +452,7 @@ dialog::backdrop { background: #0b142978; overflow: hidden; overscroll-behavior:
 .diff span.added { background: var(--added); }
 .diff span.removed { background: var(--removed); }
 
-@media (max-width: 519px), (max-width: 680px) and (min-height: 651px) {
+@media (max-width: 519px) {
   .desktop {
     --header-height: 3.2rem;
     grid-template-columns: minmax(0, 1fr);
@@ -660,7 +663,7 @@ dialog::backdrop { background: #0b142978; overflow: hidden; overscroll-behavior:
 .activity-entry.running .activity-status { color: var(--accent); }
 .activity-entry.failed .activity-status { color: var(--error); }
 .activity-entry[open] .activity-preview { overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
-.activity-entry[open].reasoning-entry .activity-preview { display: none; }
+.activity-entry[open].hide-preview-when-open > .activity-summary .activity-preview { display: none; }
 .activity-progress {
   flex-basis: 100%;
   padding-inline-start: 1.56rem;

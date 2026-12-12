@@ -1,4 +1,4 @@
-<script lang="ts">
+<script module lang="ts">
   const paths = {
     folder: "M3 18V6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
     plus: "M12 5v14M5 12h14",
@@ -12,12 +12,16 @@
     tool: "M13 7a4 4 0 0 0-5 5l-4.5 4.5a2.1 2.1 0 1 0 3 3L11 15a4 4 0 0 0 5-5l-2.5 2.5-2-2L14 8Z",
     agents: "M12 7v4m-6 6v-3a3 3 0 0 1 3-3h6a3 3 0 0 1 3 3v3M14 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM8 19a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm12 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
     shield: "M12 3 4 6v5c0 5 3.5 8.5 8 10 4.5-1.5 8-5 8-10V6l-8-3Z",
+    approval: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-13 0 3 3 5-6",
     chevron: "m9 6 6 6-6 6",
     send: "M12 19V5m-6 6 6-6 6 6",
     stop: "M7 7h10v10H7z",
   };
+  export type ChatIconName = keyof typeof paths;
+</script>
 
-  let { name, class: className }: { name: keyof typeof paths; class?: string } = $props();
+<script lang="ts">
+  let { name, class: className }: { name: ChatIconName; class?: string } = $props();
 </script>
 
 <svg class={["chat-icon", className]} width="16" height="16" viewBox="0 0 24 24"

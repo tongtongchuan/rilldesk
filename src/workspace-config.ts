@@ -1,4 +1,4 @@
-import { object, string, type JsonObject } from "./codex";
+import { object, string, type JsonObject, type SessionSettings } from "./codex";
 
 export type Preferences = {
   providerId: string;
@@ -20,7 +20,21 @@ export type WorkspaceConfig = {
   windowsSandboxRequirements?: unknown[] | null;
 };
 type SettingValue = { value: string; source: string };
-type Setting = SettingValue & { label: string };
+
+const settingLabels = {
+  provider: "供应商",
+  model: "模型",
+  effort: "推理强度",
+  sandbox: "沙箱",
+  permissionProfile: "权限配置",
+  approval: "命令审批",
+};
+export type SettingId = keyof typeof settingLabels;
+type Setting = { id: SettingId; label: string; value: string; source?: string };
+
+function settingRow(id: SettingId, value: string, source?: string): Setting {
+  return { id, label: settingLabels[id], value, source };
+}
 
 const sandboxLabels: Record<string, string> = {
   "read-only": "只读", readOnly: "只读",
@@ -116,9 +130,9 @@ export function effectiveSettings(
   snapshot: WorkspaceConfig | null,
   modelSettings: { provider: SettingValue; model: SettingValue; providerName?: string; defaultEffort?: string },
 ): Setting[] {
-  function row(label: string, setting: SettingValue, fallback: string,
+  function row(id: SettingId, setting: SettingValue, fallback: string,
     labels: Record<string, string> = {}): Setting {
-    return { label, value: format(setting.value, labels) || fallback, source: setting.source };
+    return settingRow(id, format(setting.value, labels) || fallback, setting.source);
   }
 
   const { provider, model, providerName, defaultEffort } = modelSettings;
@@ -127,23 +141,22 @@ export function effectiveSettings(
   const configuredApproval = resolveSetting(snapshot, "approval_policy", prefs.approval);
   const approvalDefault = trust === undefined ? "" : trust === "untrusted" ? "untrusted" : "on-request";
   return [
-    row("供应商", { ...provider, value: providerName ?? provider.value }, "按 Codex 默认"),
-    row("模型", model, "按供应商默认"),
-    row("推理强度", resolveSetting(snapshot, "model_reasoning_effort", prefs.effort, defaultEffort), "按模型默认"),
+    row("provider", { ...provider, value: providerName ?? provider.value }, "按 Codex 默认"),
+    row("model", model, "按供应商默认"),
+    row("effort", resolveSetting(snapshot, "model_reasoning_effort", prefs.effort, defaultEffort), "按模型默认"),
     prefs.sandbox || !string(snapshot?.config.default_permissions)
-      ? row("沙箱", configuredSandbox.value ? configuredSandbox : inheritedSandbox(snapshot, trust), "由 Codex 解析", sandboxLabels)
-      : row("权限配置", resolveSetting(snapshot, "default_permissions", ""), "由 Codex 解析"),
-    row("命令审批", configuredApproval.value ? configuredApproval
+      ? row("sandbox", configuredSandbox.value ? configuredSandbox : inheritedSandbox(snapshot, trust), "由 Codex 解析", sandboxLabels)
+      : row("permissionProfile", resolveSetting(snapshot, "default_permissions", ""), "由 Codex 解析"),
+    row("approval", configuredApproval.value ? configuredApproval
       : inheritedSetting(approvalDefault, snapshot?.approvalRequirements), "由 Codex 解析", approvalLabels),
   ];
 }
 
-export function sessionSettingRows(
-  sandbox: JsonObject | undefined, approval: unknown, reasoning: string | null | undefined,
-) {
+export function sessionSettingRows({ activePermissionProfile, sandbox, approvalPolicy, reasoningEffort }: SessionSettings) {
+  const profileId = string(activePermissionProfile?.id);
   return [
-    { label: "沙箱", value: format(sandbox?.type, sandboxLabels) },
-    { label: "命令审批", value: format(approval, approvalLabels) },
-    { label: "推理强度", value: reasoning || "" },
+    settingRow("effort", reasoningEffort ?? ""),
+    profileId ? settingRow("permissionProfile", profileId) : settingRow("sandbox", format(sandbox?.type, sandboxLabels)),
+    settingRow("approval", format(approvalPolicy, approvalLabels)),
   ].filter(({ value }) => value);
 }

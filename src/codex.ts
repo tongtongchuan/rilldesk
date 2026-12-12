@@ -34,13 +34,17 @@ export type Thread = {
   status?: { type: string };
 };
 
-export type ThreadSession = {
-  thread: Thread;
-  model: string;
-  modelProvider: string;
+export type SessionSettings = {
+  activePermissionProfile?: { id: string } | null;
   approvalPolicy?: unknown;
   sandbox?: JsonObject;
   reasoningEffort?: string | null;
+};
+
+export type ThreadSession = SessionSettings & {
+  thread: Thread;
+  model: string;
+  modelProvider: string;
   collaborationMode?: { mode: "default" | "plan" } | null;
 };
 
