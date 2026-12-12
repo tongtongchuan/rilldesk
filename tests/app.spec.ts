@@ -1,5 +1,11 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { mockCodex } from "./mock-codex";
+
+function providerWrites(page: Page) {
+  return page.evaluate(() => window.codex.calls
+    .filter(({ method }) => method === "modelProvider/config/write")
+    .map(({ params }) => params?.settings));
+}
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(mockCodex);
@@ -36,6 +42,54 @@ test("restores a workspace, merges overlapping pages and keeps drafts and sessio
   await expect(page.getByRole("heading", { name: "新会话" })).toBeVisible();
   await expect(prompt).toHaveValue("草稿");
   expect(await page.evaluate(() => window.codex.calls.some(({ method }) => method === "thread/resume"))).toBe(false);
+});
+
+test("a first-page refresh keeps the next page in flight when the cursor is unchanged", async ({ page }) => {
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect(page.getByRole("button", { name: "停止" })).toBeVisible();
+  await page.evaluate(() => { window.codex.deferNext = "thread/list"; });
+  await page.getByRole("button", { name: "加载更多会话" }).click();
+  await page.evaluate(() => window.codex.emit({
+    method: "turn/completed", params: { threadId: "saved", turn: { id: "turn", status: "completed" } },
+  }));
+  await expect(page.getByText("本轮已完成")).toBeVisible();
+  await expect(page.getByRole("button", { name: "加载更多会话" })).toBeDisabled();
+  expect(await page.evaluate(() => window.codex.calls.filter(({ method }) => method === "thread/list")
+    .map(({ params }) => params?.cursor))).toEqual([null, "more", null]);
+  await page.evaluate(() => window.codex.release!());
+  await expect(page.getByRole("button", { name: "旧会话" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "进行中的会话" })).toHaveCount(1);
+});
+
+test("a refreshed first page retains loaded sessions only while its cursor matches", async ({ page }) => {
+  const old = page.getByRole("button", { name: "旧会话" });
+  await page.getByRole("button", { name: "加载更多会话" }).click();
+  await expect(old).toBeVisible();
+  for (const nextCursor of ["more", null]) {
+    const name = nextCursor ? "会话更新" : "最后一页";
+    await page.evaluate(({ name, nextCursor }) => {
+      window.codex.deferNext = "thread/list";
+      window.codex.emit({ method: "turn/completed", params: {
+        threadId: "saved", turn: { id: "turn", status: "completed" },
+      } });
+      window.codex.release!({ result: { data: [{ id: "saved", name }], nextCursor } });
+    }, { name, nextCursor });
+    await expect(page.getByRole("button", { name })).toBeVisible();
+    await expect(old).toHaveCount(nextCursor ? 1 : 0);
+  }
+});
+
+test("reopening a thread ignores errors from its previous history request", async ({ page }) => {
+  await page.evaluate(() => { window.codex.deferNext = "thread/turns/list"; });
+  const older = page.getByRole("button", { name: "加载更早的消息" });
+  await older.click();
+  await page.getByRole("button", { name: "新会话" }).click();
+  await page.getByRole("button", { name: "已保存的会话" }).click();
+  await expect(older).toBeEnabled();
+  await page.evaluate(() => window.codex.release!({ error: { message: "旧分页错误" } }));
+  await older.click();
+  await expect(page.getByText("更早的消息", { exact: true })).toBeVisible();
+  await expect(page.getByText("旧分页错误")).toHaveCount(0);
 });
 
 test("preserves live updates during resume and interrupts the restored turn", async ({ page }) => {
@@ -93,7 +147,7 @@ test("keeps the provider draft and disables saving until Codex reconnects", asyn
   await expect(save).toBeDisabled();
   await expect(form.getByRole("alert")).toContainText("重新连接");
   await url.press("Enter");
-  expect(await page.evaluate(() => window.codex.calls.some(({ method }) => method === "modelProvider/config/write"))).toBe(false);
+  expect(await providerWrites(page)).toEqual([]);
 
   await page.getByRole("button", { name: "重新连接" }).click();
   await expect(save).toBeEnabled();
@@ -101,10 +155,33 @@ test("keeps the provider draft and disables saving until Codex reconnects", asyn
   await expect(url).toHaveValue("http://localhost:11435/v1");
   await save.click();
   await expect(page.getByLabel("模型供应商")).toHaveValue("local");
-  const writes = await page.evaluate(() => window.codex.calls.filter(({ method }) => method === "modelProvider/config/write"));
-  expect(writes.map(({ params }) => params?.settings)).toEqual([
+  expect(await providerWrites(page)).toEqual([
     { type: "customGateway", name: "Ollama", baseUrl: "http://localhost:11435/v1" },
   ]);
+});
+
+test("disconnect during initialized skips startup requests and leaves provider saving disabled", async ({ page }) => {
+  await page.getByRole("button", { name: "工作区设置" }).click();
+  await page.getByRole("button", { name: "添加" }).click();
+  await page.getByLabel("Ollama").check();
+  await page.evaluate(() => {
+    window.codex.disconnect();
+    window.codex.calls.length = 0;
+    window.codex.deferNext = "initialized";
+  });
+  const reconnect = page.getByRole("button", { name: "重新连接" });
+  await reconnect.click();
+  await page.waitForFunction(() => Boolean(window.codex.release));
+  await page.evaluate(() => {
+    window.codex.disconnect();
+    window.codex.release!();
+  });
+  await expect(reconnect).toBeEnabled();
+  await expect(page.getByRole("button", { name: "保存到 Codex 配置" })).toBeDisabled();
+  await expect(page.getByRole("form", { name: "添加供应商" }).getByRole("alert")).toContainText("重新连接");
+  expect(await page.evaluate(() => window.codex.calls.map(({ method }) => method))).toEqual(["initialize", "initialized"]);
+  await reconnect.click();
+  await expect(page.getByRole("button", { name: "保存到 Codex 配置" })).toBeEnabled();
 });
 
 test("skips unchanged provider edits and writes only the fields that changed", async ({ page }) => {
@@ -121,8 +198,7 @@ test("skips unchanged provider edits and writes only the fields that changed", a
   await page.getByLabel("API Key 环境变量名").fill("");
   await save.click();
   await expect(save).toHaveCount(0);
-  const writes = await page.evaluate(() => window.codex.calls.filter(({ method }) => method === "modelProvider/config/write"));
-  expect(writes.map(({ params }) => params?.settings)).toEqual([
+  expect(await providerWrites(page)).toEqual([
     { type: "customGateway", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", envKey: "OPENROUTER_API_KEY" },
     { type: "customGateway", providerId: "local", envKey: null },
   ]);

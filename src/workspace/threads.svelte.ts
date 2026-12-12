@@ -7,11 +7,20 @@ export function threadTitle(value: Thread) {
 }
 
 export class ThreadList {
-  items = $state<Thread[]>([]);
-  private cursor = $state<string | null>(null);
-  private request = 0;
+  private pages = $state.raw<Page<Thread>[]>([]);
+  private pending = $state<{ first?: symbol; more?: symbol }>({});
+  private cursor = $derived(this.pages.at(-1)?.nextCursor ?? null);
   hasMore = $derived(Boolean(this.cursor));
-  loading = $state(false);
+  loading = $derived(Boolean(this.pending.first || this.pending.more));
+  items = $derived.by(() => {
+    const threads = new Map<string, Thread>();
+    for (const page of this.pages) {
+      for (const thread of page.data) {
+        if (!threads.has(thread.id)) threads.set(thread.id, thread);
+      }
+    }
+    return Array.from(threads.values());
+  });
 
   constructor(
     private readonly connection: Connection,
@@ -19,10 +28,8 @@ export class ThreadList {
   ) {}
 
   reset() {
-    this.request++;
-    this.loading = false;
-    this.items = [];
-    this.cursor = null;
+    this.pending = {};
+    this.pages = [];
   }
 
   refresh() {
@@ -37,10 +44,11 @@ export class ThreadList {
     const cwd = this.workspace.path;
     const connectionAtRequest = this.connection.client;
     if (!cwd || !this.connection.info || !connectionAtRequest) return;
-    const request = ++this.request;
-    const isCurrent = () => this.request === request && this.workspace.path === cwd
+    const slot = cursor === null ? "first" : "more";
+    const request = Symbol();
+    this.pending[slot] = request;
+    const isCurrent = () => this.pending[slot] === request && this.workspace.path === cwd
       && this.connection.client === connectionAtRequest;
-    this.loading = true;
     try {
       const result = await connectionAtRequest.request<Page<Thread>>("thread/list", {
         cwd, cursor, limit: 30, modelProviders: [],
@@ -48,14 +56,20 @@ export class ThreadList {
         sortKey: "updated_at",
       });
       if (!isCurrent()) return;
-      const existing = new Set(this.items.map(({ id }) => id));
-      this.items = cursor ? [...this.items, ...result.data.filter(({ id }) => !existing.has(id))] : result.data;
-      this.cursor = result.nextCursor;
+      if (cursor !== null) {
+        this.pages = [...this.pages, result];
+      } else if (this.pages[0]?.nextCursor === result.nextCursor) {
+        // A turn completion can refresh the first page before or after the next page arrives.
+        this.pages = [result, ...this.pages.slice(1)];
+      } else {
+        this.pending.more = undefined;
+        this.pages = [result];
+      }
       return result.data;
     } catch (error) {
       if (isCurrent()) this.connection.failure = errorMessage(error);
     } finally {
-      if (this.request === request) this.loading = false;
+      if (this.pending[slot] === request) this.pending[slot] = undefined;
     }
   }
 }

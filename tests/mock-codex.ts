@@ -10,6 +10,8 @@ declare global {
       emit: (message: Message) => void;
       disconnect: () => void;
       folder: string;
+      deferNext?: string;
+      release?: (reply?: Pick<Message, "result" | "error">) => void;
     };
   }
 }
@@ -106,6 +108,14 @@ export function mockCodex() {
           case "send_codex": {
             const { id, method, params } = args.message;
             window.codex.calls.push(args.message);
+            if (method && method === window.codex.deferNext) {
+              window.codex.deferNext = undefined;
+              const reply = await new Promise<Pick<Message, "result" | "error"> | undefined>((resolve) => {
+                window.codex.release = resolve;
+              });
+              window.codex.release = undefined;
+              if (reply) return emit({ id, ...reply });
+            }
             if (id !== undefined && method) emit({ id, result: respond(method, params ?? {}) });
             return;
           }

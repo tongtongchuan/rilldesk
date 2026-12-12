@@ -28,7 +28,8 @@ export class Connection {
       (event) => { if (this.client === next) onEvent(event); },
       (reason) => {
         if (this.client !== next) return;
-        this.info = null;
+        // Invalidate the client even if the initialized notification is still in flight.
+        void this.close();
         onClose();
         this.failure = reason;
       },

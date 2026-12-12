@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PendingQuestions from "../requests/PendingQuestions.svelte";
   import type { Settings } from "../settings/settings.svelte";
   import type { SettingId } from "../settings/workspace-config";
   import ChatIcon, { type ChatIconName } from "../ui/ChatIcon.svelte";
@@ -11,7 +12,6 @@
     openSettings: () => void;
   } = $props();
   let composer: HTMLTextAreaElement;
-  const reviews = $derived(chat.reviews);
   const composerSettingIcons: Partial<Record<SettingId, ChatIconName>> = {
     effort: "reasoning", sandbox: "shield", permissionProfile: "shield", approval: "approval",
   };
@@ -40,16 +40,7 @@
         {/if}
       </div>
     {/if}
-    {#if reviews.questionRequests.length}
-      <div class="pending-questions" role="group" aria-label="待回答的问题">
-        {#each reviews.questionRequests as request (request.id)}
-          <button type="button" class="secondary" aria-haspopup="dialog" disabled={reviews.questionSending}
-            onclick={() => reviews.openToolQuestion(request)}>
-            {reviews.questionRequests.length === 1 ? "回答 Codex 的问题" : request.questions[0].header || request.questions[0].title}
-          </button>
-        {/each}
-      </div>
-    {/if}
+    <PendingQuestions reviews={chat.reviews} />
     <TurnStatus {chat} />
     <form class="composer" onsubmit={(event) => { event.preventDefault(); void chat.sendPrompt(); }}>
       <label class="visually-hidden" for="prompt">输入任务</label>

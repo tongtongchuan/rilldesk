@@ -90,7 +90,6 @@ export class Conversation {
 
   switchWorkspace() {
     this.clearThread();
-    this.threads.reset();
     this.connection.failure = "";
     return this.restore();
   }
@@ -104,6 +103,7 @@ export class Conversation {
   async restore() {
     const cwd = this.workspace.path;
     const currentClient = this.connection.client;
+    this.threads.reset();
     const listing = this.threads.refresh();
     if (this.workspace.selection.kind === "latest") {
       const sessions = await listing;
@@ -152,12 +152,14 @@ export class Conversation {
     if (!currentClient || !threadId || this.loadingHistory) return;
     const eventsBeforeRequest = this.turnEvents;
     const request = ++this.historyRequest;
+    const isCurrent = () => this.historyRequest === request && this.connection.client === currentClient
+      && this.attachedThreadId === threadId;
     this.loadingHistory = true;
     try {
       const history = await currentClient.request<Page<Turn>>("thread/turns/list", {
         threadId, cursor, limit: 20, sortDirection: "desc", itemsView: "full",
       });
-      if (this.historyRequest !== request || this.connection.client !== currentClient || this.attachedThreadId !== threadId) return;
+      if (!isCurrent()) return;
       const { restoredTurn, keptOlder } = this.timeline.mergeHistory(history.data, cursor !== null, this.currentTurn);
       if (!keptOlder) this.historyCursor = history.nextCursor;
       if (cursor === null && eventsBeforeRequest === this.turnEvents && !this.currentTurn) {
@@ -169,9 +171,7 @@ export class Conversation {
         }
       }
     } catch (error) {
-      if (this.connection.client === currentClient && this.attachedThreadId === threadId) {
-        this.connection.failure = errorMessage(error);
-      }
+      if (isCurrent()) this.connection.failure = errorMessage(error);
     } finally {
       if (this.historyRequest === request) this.loadingHistory = false;
     }

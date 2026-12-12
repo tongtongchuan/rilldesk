@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import Approvals from "../requests/Approvals.svelte";
+  import MessageQuestion from "../requests/MessageQuestion.svelte";
   import ActivityEntry from "./ActivityEntry.svelte";
   import MarkdownMessage from "./MarkdownMessage.svelte";
   import type { Conversation } from "./conversation.svelte";
@@ -60,12 +61,7 @@
               <MarkdownMessage text={entry.text} />
             {/if}
             {#if chat.timeline.latestQuestion?.id === entry.id}
-              {#if reviews.submittedQuestionId === entry.id}
-                <p class="muted" role="status">回答已提交</p>
-              {:else}
-                <button type="button" class="secondary message-question" aria-haspopup="dialog"
-                  disabled={!chat.ready || reviews.questionSending} onclick={() => reviews.openMessageQuestion(entry)}>回答问题</button>
-              {/if}
+              <MessageQuestion {reviews} {entry} ready={chat.ready} />
             {/if}
           </article>
         {/if}
