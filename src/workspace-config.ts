@@ -1,4 +1,4 @@
-import { object, string, type JsonObject, type SessionSettings } from "./codex";
+import { object, string, type CollaborationMode, type JsonObject, type SessionSettings } from "./codex";
 
 export type Preferences = {
   providerId: string;
@@ -6,7 +6,7 @@ export type Preferences = {
   effort: string;
   sandbox: "read-only" | "workspace-write" | "";
   approval: "on-request" | "";
-  mode: "default" | "plan";
+  mode: CollaborationMode;
 };
 
 export type WorkspacePaths = { trustPaths: string[]; windows: boolean };

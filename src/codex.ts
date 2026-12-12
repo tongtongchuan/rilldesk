@@ -2,6 +2,11 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 
 export type RequestId = string | number;
 export type JsonObject = Record<string, unknown>;
+export type CollaborationMode = "default" | "plan";
+
+export function isCollaborationMode(value: unknown): value is CollaborationMode {
+  return value === "default" || value === "plan";
+}
 
 export type Provider = {
   id: string;
@@ -45,7 +50,7 @@ export type ThreadSession = SessionSettings & {
   thread: Thread;
   model: string;
   modelProvider: string;
-  collaborationMode?: { mode: "default" | "plan" } | null;
+  collaborationMode?: { mode: CollaborationMode } | null;
 };
 
 export type Turn = {
@@ -102,7 +107,7 @@ export function withThreadSettings(session: ThreadSession, settings: JsonObject)
     sandbox: object(settings.sandboxPolicy),
     activePermissionProfile: profileId ? { id: profileId } : null,
     approvalPolicy: settings.approvalPolicy,
-    collaborationMode: mode === "plan" || mode === "default" ? { mode } : session.collaborationMode,
+    collaborationMode: isCollaborationMode(mode) ? { mode } : session.collaborationMode,
   };
 }
 

@@ -10,8 +10,8 @@
   import QuestionDialog from "./QuestionDialog.svelte";
   import TurnStatus from "./TurnStatus.svelte";
   import {
-    CodexClient, CodexResponseError, errorMessage, object, string, withThreadSettings,
-    type Initialization, type JsonObject, type Model, type Page, type Provider,
+    CodexClient, CodexResponseError, errorMessage, isCollaborationMode, object, string, withThreadSettings,
+    type CollaborationMode, type Initialization, type JsonObject, type Model, type Page, type Provider,
     type Providers, type RequestId, type ServerEvent, type Thread, type ThreadSession, type Turn,
   } from "./codex";
   import { providerPresets, type ProviderPreset } from "./provider-presets";
@@ -105,7 +105,7 @@
   let threadsCursor = $state<string | null>(null);
   let activeSession = $state<ThreadSession | null>(null);
   const thread = $derived(activeSession?.thread ?? null);
-  let pendingMode = $state<Preferences["mode"] | null>(null);
+  let pendingMode = $state<CollaborationMode | null>(null);
   const sessionMode = $derived(activeSession?.collaborationMode?.mode ?? "default");
   const turnMode = $derived(pendingMode ?? (activeSession ? sessionMode : prefs.mode));
   let attachedThreadId = $state("");
@@ -216,13 +216,12 @@
   const workspaceName = $derived(workspace.split(/[\\/]/).filter(Boolean).at(-1) ?? workspace);
   const conversationTitle = $derived(thread ? threadTitle(thread) : "新会话");
   const activeProvider = $derived(activeSession?.modelProvider || providerId);
-  const activeModel = $derived(activeSession?.model ?? configuredModel);
+  const activeModel = $derived(activeSession?.model || workspaceSettings.find(({ id }) => id === "model")?.value);
   const activeProviderName = $derived(providers.find(({ id }) => id === activeProvider)?.name ?? activeProvider);
-  const modelContext = $derived([activeProviderName, activeModel].filter(Boolean).join(" · "));
+  const modelContext = $derived(workspace && [activeProviderName, activeModel].filter(Boolean).join(" · "));
   const composerSettings = $derived((thread ? confirmedSettings : workspaceSettings).flatMap((setting) => {
     const icon = composerSettingIcons[setting.id];
-    const showDefaultEffort = setting.id === "effort" && Boolean(workspace);
-    return icon && (thread || setting.source || showDefaultEffort) ? [{ ...setting, icon }] : [];
+    return workspace && icon ? [{ ...setting, icon }] : [];
   }));
   const reviewStatuses = { accepted: "已批准", declined: "已拒绝", cancelled: "已取消", closed: "请求已结束" };
   const cliVersion = $derived(connection?.userAgent.match(/\/(\d+\.\d+\.\d+[\w.-]*)/)?.[1] ?? "");
@@ -374,7 +373,7 @@
   }
 
   function selectMode(mode: string) {
-    if (mode !== "default" && mode !== "plan") return;
+    if (!isCollaborationMode(mode)) return;
     prefs.mode = mode;
     pendingMode = activeSession && mode === sessionMode ? null : mode;
   }
@@ -1179,8 +1178,7 @@
                 <span class="composer-detail composer-model" title={modelContext}>
                   <ChatIcon name="model" />
                   <span class="detail-text">
-                    {#if activeProviderName && activeModel}<span class="composer-provider">{activeProviderName} · </span>{/if}
-                    {activeModel || activeProviderName}
+                    {activeModel}{#if activeProviderName}<span class="composer-provider">&nbsp;· {activeProviderName}</span>{/if}
                   </span>
                 </span>
               {/if}

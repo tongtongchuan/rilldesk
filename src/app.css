@@ -290,8 +290,17 @@ button.session.selected { background: var(--surface); font-weight: 650; opacity:
 .older { justify-self: center; margin-block-end: .6rem; font-size: .84rem; }
 
 .composer-region { overflow: hidden; padding-block: .55rem 1.25rem; }
+.composer-region > .content-width {
+  display: flex;
+  flex-direction: column;
+  max-block-size: 65dvh;
+}
+.composer-region > .content-width > :not(.composer) { flex: none; }
 .composer {
   container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
   padding: .52rem .62rem .57rem;
   border: 1px solid var(--line);
   border-radius: 1rem;
@@ -299,6 +308,7 @@ button.session.selected { background: var(--surface); font-weight: 650; opacity:
 }
 .composer textarea {
   display: block;
+  min-block-size: 2.45rem;
   max-block-size: min(10rem, 34dvh);
   resize: vertical;
   padding: .45rem .5rem .35rem;
@@ -314,7 +324,7 @@ button.session.selected { background: var(--surface); font-weight: 650; opacity:
   align-items: center;
   gap: .48rem;
 }
-.composer-actions { display: flex; align-items: center; gap: .55rem; padding-block-start: .45rem; }
+.composer-actions { display: flex; flex: none; align-items: center; gap: .55rem; padding-block-start: .45rem; }
 .composer-context {
   display: flex;
   flex: 1;
@@ -395,6 +405,10 @@ button.composer-submit .chat-icon { inline-size: .95rem; block-size: .95rem; }
   max-block-size: min(8rem, 16dvh);
   overflow: auto;
   overscroll-behavior: contain;
+}
+/* Share the space for notices when an interrupt fails with questions pending. */
+.error-banner:has(+ .pending-questions) p, .error-banner + .pending-questions {
+  max-block-size: min(8rem, 8dvh);
 }
 .error-banner p { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
 .error-banner button { flex: none; }
