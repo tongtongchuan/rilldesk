@@ -30,10 +30,28 @@ pnpm tauri build --no-bundle
 
 Linux x86-64 的可执行文件位于 `src-tauri/target/release/rilldesk`。
 
+前端回归测试通过 Playwright 模拟 Tauri 命令和 Codex 事件。首次运行前安装 Chromium。
+
+```bash
+pnpm exec playwright install chromium
+pnpm test
+```
+
+也可以安装 WebKit 后运行 `pnpm test --browser webkit`。
+
 ## 源码
 
-- `src/App.svelte` 提供工作区、会话、审批、变更和设置界面。
-- `src/codex.ts` 维护 JSON-RPC 请求和事件。
-- `src-tauri/src/main.rs` 管理 Codex 子进程。
+`src/App.svelte` 创建每个窗口的状态，协调连接、工作区切换和对话框。各模块的界面、状态和样式放在同一目录中，`src/app.css` 统一引入样式。
+
+| 目录 | 职责 |
+| --- | --- |
+| `src/codex/` | 与 Tauri 通信，管理 Codex 连接、JSON-RPC 请求和事件 |
+| `src/workspace/` | 工作区选择、偏好和草稿存储、侧栏和会话列表 |
+| `src/conversation/` | 会话恢复、发送和停止、历史与实时消息合并、Markdown 和工具活动展示 |
+| `src/requests/` | 审批、工具提问、消息追问和回答 |
+| `src/settings/` | 工作区配置解析、供应商和模型设置 |
+| `src/diff/` | 文件变更解析和差异查看 |
+| `src/ui/` | 共用图标、可展开的活动行和基础样式 |
+| `src-tauri/src/` | Rust 桌面入口和 Codex 子进程管理 |
 
 本项目采用 MIT License。

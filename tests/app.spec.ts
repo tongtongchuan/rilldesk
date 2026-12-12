@@ -1,0 +1,153 @@
+import { expect, test } from "@playwright/test";
+import { mockCodex } from "./mock-codex";
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(mockCodex);
+  await page.goto("/");
+  await expect(page.getByText("历史消息", { exact: true })).toBeVisible();
+});
+
+test("restores a workspace, merges overlapping pages and keeps drafts and session choices separate", async ({ page }) => {
+  const prompt = page.getByLabel("输入任务");
+  await expect(prompt).toHaveValue("草稿");
+  await expect(page.getByLabel("会话模式")).toHaveValue("default");
+  await page.getByText("加载更早的消息").click();
+  await expect(page.getByText("更早的消息", { exact: true })).toBeVisible();
+  await expect(page.getByText("历史消息", { exact: true })).toHaveCount(1);
+
+  await page.locator(".workspace-select").click();
+  await expect(prompt).toHaveValue("");
+  await prompt.fill("另一个工作区");
+  await page.evaluate(() => { window.codex.folder = "/project"; });
+  await page.locator(".workspace-select").click();
+  await expect(prompt).toHaveValue("草稿");
+  await expect(page.getByText("历史消息", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "新会话" }).click();
+  await expect(prompt).toBeFocused();
+  await page.reload();
+  await expect(page.getByText("Codex 0.1.0")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "新会话" })).toBeVisible();
+  await expect(prompt).toHaveValue("草稿");
+  expect(await page.evaluate(() => window.codex.calls.some(({ method }) => method === "thread/resume"))).toBe(false);
+});
+
+test("preserves live updates during resume and interrupts the restored turn", async ({ page }) => {
+  await page.getByRole("button", { name: "进行中的会话" }).click();
+  await expect(page.getByText("实时消息")).toBeVisible();
+  await expect(page.getByText("历史消息")).toHaveCount(0);
+  await page.evaluate(() => {
+    window.codex.emit({ method: "thread/settings/updated", params: {
+      threadId: "live", threadSettings: { model: "updated", effort: "high", collaborationMode: { mode: "plan" } },
+    } });
+    window.codex.emit({ method: "item/agentMessage/delta", params: {
+      threadId: "saved", turnId: "turn", itemId: "agent", delta: "其他会话",
+    } });
+  });
+  await expect(page.locator(".composer-model")).toContainText("updated");
+  await expect(page.getByLabel("会话模式")).toHaveValue("plan");
+  await expect(page.getByText("实时消息", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "停止" }).click();
+  await expect(page.getByText("本轮已停止")).toBeVisible();
+  expect(await page.evaluate(() => window.codex.calls.find(({ method }) => method === "turn/interrupt")?.params))
+    .toEqual({ threadId: "live", turnId: "turn" });
+});
+
+test("uses provider and mode preferences for a new thread", async ({ page }) => {
+  await page.getByRole("button", { name: "新会话" }).click();
+  await page.getByRole("button", { name: "工作区设置" }).click();
+  await page.getByRole("button", { name: "添加" }).click();
+  await page.getByLabel("Ollama").check();
+  await page.getByRole("button", { name: "保存到 Codex 配置" }).click();
+  await expect(page.getByLabel("模型供应商")).toHaveValue("local");
+  await page.getByLabel("模型 ID", { exact: true }).fill("local-model");
+  await page.getByRole("button", { name: "关闭" }).click();
+  await page.getByLabel("输入任务").press("Control+Enter");
+  await expect(page.getByRole("button", { name: "停止" })).toBeVisible();
+  await expect(page.getByLabel("输入任务")).toHaveValue("");
+  const calls = await page.evaluate(() => window.codex.calls);
+  expect(calls.find(({ method }) => method === "thread/start")?.params).toMatchObject({
+    cwd: "/project", modelProvider: "local", model: "local-model", sandbox: "read-only", approvalPolicy: "on-request",
+  });
+  expect(calls.find(({ method }) => method === "turn/start")?.params).toMatchObject({
+    threadId: "new", collaborationMode: { mode: "plan", settings: { model: "local-model" } },
+  });
+});
+
+test("queues questions behind a diff and routes answers and approvals to the right requests", async ({ page }) => {
+  await page.getByRole("button", { name: "发送" }).click();
+  await page.evaluate(() => {
+    window.codex.emit({ method: "turn/diff/updated", params: {
+      threadId: "saved", diff: "diff --git a/app.ts b/app.ts\n@@ -1 +1 @@\n-before\n+after",
+    } });
+  });
+  await page.getByRole("button", { name: "查看变更" }).click();
+  await expect(page.getByRole("region", { name: "统一差异" })).toContainText("+after");
+  await page.evaluate(() => {
+    const params = { threadId: "saved", turnId: "turn" };
+    window.codex.emit({ id: 100, method: "item/commandExecution/requestApproval", params: { ...params, command: "pwd" } });
+    window.codex.emit({ id: "q", method: "item/tool/requestUserInput", params: {
+      ...params, questions: [{ id: "location", question: "放在哪里？" }],
+    } });
+  });
+  await expect(page.getByRole("dialog", { name: "Codex 的问题" })).toHaveCount(0);
+  await page.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "回答 Codex 的问题" }).click();
+  await page.getByLabel("你的回答").fill("这里");
+  await page.getByRole("button", { name: "稍后回答" }).click();
+  await page.getByRole("button", { name: "回答 Codex 的问题" }).click();
+  await expect(page.getByLabel("你的回答")).toHaveValue("这里");
+  await page.getByRole("button", { name: "提交回答" }).click();
+  await expect(page.getByText("等待审批")).toBeVisible();
+  await page.getByRole("button", { name: "批准一次" }).click();
+  await expect(page.getByText("已批准")).toBeVisible();
+  const calls = await page.evaluate(() => window.codex.calls);
+  expect(calls.find(({ id }) => id === "q")?.result).toEqual({ answers: { location: { answers: ["user_note: 这里"] } } });
+  expect(calls.find(({ id }) => id === 100)?.result).toEqual({ decision: "accept" });
+});
+
+test("answering a message steers the active turn without consuming the draft", async ({ page }) => {
+  await page.getByRole("button", { name: "发送" }).click();
+  await page.getByRole("button", { name: "停止" }).waitFor();
+  await page.getByLabel("输入任务").fill("保留这条草稿");
+  await page.evaluate(() => {
+    window.codex.emit({ method: "item/completed", params: {
+      threadId: "saved", turnId: "turn",
+      item: { id: "followup", type: "agentMessage", text: "请选择", questions: [{ title: "下一步", options: ["继续"] }] },
+    } });
+  });
+  await page.getByRole("button", { name: "回答问题" }).click();
+  await page.getByLabel("继续").check();
+  await page.getByRole("button", { name: "提交回答" }).click();
+  await expect(page.getByText("回答已提交")).toBeVisible();
+  await expect(page.getByLabel("输入任务")).toHaveValue("保留这条草稿");
+  expect(await page.evaluate(() => window.codex.calls.find(({ method }) => method === "turn/steer")?.params))
+    .toMatchObject({ threadId: "saved", expectedTurnId: "turn", input: [{ text: "下一步\n继续" }] });
+});
+
+test("disconnect closes requests and reconnect restores the previous thread only once", async ({ page }) => {
+  await page.getByRole("button", { name: "发送" }).click();
+  await page.evaluate(() => {
+    window.codex.emit({ id: "q", method: "item/tool/requestUserInput", params: {
+      threadId: "saved", turnId: "turn", questions: [{ id: "q", question: "还要继续吗？" }],
+    } });
+  });
+  await expect(page.getByRole("dialog", { name: "Codex 的问题" })).toBeVisible();
+  await page.evaluate(() => window.codex.disconnect());
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("button", { name: "检查连接" }).click();
+  const binary = page.getByLabel("Codex 可执行文件");
+  const providers = page.locator("#provider option");
+  await expect(providers).toHaveCount(2);
+  await binary.fill("missing");
+  await page.getByRole("button", { name: "重新连接" }).click();
+  await expect(page.getByRole("dialog").getByText("找不到 Codex")).toBeVisible();
+  await expect(providers).toHaveCount(1);
+  await binary.fill("codex");
+  await page.getByRole("button", { name: "重新连接" }).click();
+  await page.getByRole("button", { name: "关闭" }).click();
+  await expect(page.getByText("本轮已完成")).toBeVisible();
+  await expect(page.getByText("历史消息")).toHaveCount(1);
+  await expect(page.getByText("回答 Codex 的问题")).toHaveCount(0);
+  expect(await page.evaluate(() => window.codex.calls.filter(({ method }) => method === "thread/resume"))).toHaveLength(2);
+});

@@ -1,6 +1,6 @@
-import { object, string, type JsonObject, type Turn } from "./codex";
-import type { FileChange } from "./diffs";
-import { asyncQuestions, type Question } from "./questions";
+import { object, string, type JsonObject, type Turn } from "../codex/client";
+import type { FileChange } from "../diff/diffs";
+import { asyncQuestions, type Question } from "../requests/questions";
 
 export const activityLabels = {
   inProgress: "进行中",

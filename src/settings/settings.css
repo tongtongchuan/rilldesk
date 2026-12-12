@@ -1,0 +1,44 @@
+.settings-section { padding-block-start: .95rem; }
+.settings-section h2, .provider-form h3 { font-size: 1rem; margin-block-end: .6rem; }
+.settings-section label { display: block; font-weight: 600; font-size: .85rem; margin-block-end: .28rem; }
+.input-row { display: flex; gap: .45rem; align-items: center; }
+.input-row button { flex: none; }
+.path { overflow-wrap: anywhere; margin-block-start: .42rem; font-size: .78rem; }
+.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; padding-block-start: .7rem; }
+.provider-form {
+  margin-block-start: .7rem;
+  padding: .75rem;
+  border: 1px solid var(--line);
+  border-radius: .55rem;
+  background: var(--canvas);
+}
+.provider-presets {
+  min-inline-size: 0;
+  margin: 0 0 .75rem;
+  padding: 0;
+  border: 0;
+}
+.provider-presets legend { padding: 0; margin-block-end: .35rem; font-size: .85rem; font-weight: 600; }
+.provider-choices { display: flex; flex-wrap: wrap; gap: .25rem .85rem; }
+.provider-choice { display: flex; align-items: center; gap: .3rem; }
+.provider-choice input { inline-size: auto; margin: 0; accent-color: var(--accent); }
+.provider-choice label { margin: 0; padding-block: .28rem; cursor: pointer; }
+.provider-preset-hint { margin-block-start: .25rem; font-size: .8rem; }
+.provider-form .field + .field { margin-block-start: .6rem; }
+.provider-form .action-row { margin-block-start: .65rem; }
+.settings-heading { justify-content: space-between; }
+.settings-heading h2 { margin: 0; }
+
+.workspace-settings h2 { margin-block-end: .2rem; }
+.workspace-settings h3 { font-size: .88rem; margin-block-start: .65rem; }
+.effective-settings { margin: .45rem 0 .6rem; }
+.effective-settings > div {
+  display: grid;
+  grid-template-columns: minmax(6rem, 1fr) minmax(0, 2fr);
+  gap: .35rem;
+  padding-block: .36rem;
+  border-block-end: 1px solid var(--line);
+}
+.effective-settings dt { color: var(--muted); font-size: .85rem; }
+.effective-settings dd { margin: 0; overflow-wrap: anywhere; font-size: .88rem; }
+.effective-settings small { display: block; color: var(--muted); }

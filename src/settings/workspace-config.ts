@@ -1,4 +1,4 @@
-import { object, string, type CollaborationMode, type JsonObject, type SessionSettings } from "./codex";
+import { object, string, type CollaborationMode, type JsonObject, type SessionSettings } from "../codex/client";
 
 export type Preferences = {
   providerId: string;

@@ -1,4 +1,4 @@
-import { object, string, type JsonObject, type RequestId } from "./codex";
+import { object, string, type JsonObject, type RequestId } from "../codex/client";
 
 type Decision = "accept" | "decline" | "cancel";
 

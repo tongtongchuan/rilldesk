@@ -1,7 +1,7 @@
 <script lang="ts">
-  import ActivityDisclosure from "./ActivityDisclosure.svelte";
-  import DiffView from "./DiffView.svelte";
-  import { fileChangeLabel } from "./diffs";
+  import ActivityDisclosure from "../ui/ActivityDisclosure.svelte";
+  import DiffView from "../diff/DiffView.svelte";
+  import { fileChangeLabel } from "../diff/diffs";
   import MarkdownMessage from "./MarkdownMessage.svelte";
   import { activityLabels, type Activity } from "./conversation-items";
 

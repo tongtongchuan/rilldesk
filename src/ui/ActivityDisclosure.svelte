@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import ChatIcon, { type ChatIconName } from "./ChatIcon.svelte";
-  import type { Activity } from "./conversation-items";
+  import type { Activity } from "../conversation/conversation-items";
 
   let { icon, label, preview, status, activityStatus, progress, hidePreviewWhenOpen, children }: {
     icon: ChatIconName;
