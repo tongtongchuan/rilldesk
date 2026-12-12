@@ -2,6 +2,11 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 
 export type RequestId = string | number;
 export type JsonObject = Record<string, unknown>;
+export type CollaborationMode = "default" | "plan";
+
+export function isCollaborationMode(value: unknown): value is CollaborationMode {
+  return value === "default" || value === "plan";
+}
 
 export type Provider = {
   id: string;
@@ -34,14 +39,18 @@ export type Thread = {
   status?: { type: string };
 };
 
-export type ThreadSession = {
-  thread: Thread;
-  model: string;
-  modelProvider: string;
+export type SessionSettings = {
+  activePermissionProfile?: { id: string } | null;
   approvalPolicy?: unknown;
   sandbox?: JsonObject;
   reasoningEffort?: string | null;
-  collaborationMode?: { mode: "default" | "plan" } | null;
+};
+
+export type ThreadSession = SessionSettings & {
+  thread: Thread;
+  model: string;
+  modelProvider: string;
+  collaborationMode?: { mode: CollaborationMode } | null;
 };
 
 export type Turn = {
@@ -82,6 +91,24 @@ export function object(value: unknown): JsonObject {
 
 export function string(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+export function withThreadSettings(session: ThreadSession, settings: JsonObject): ThreadSession {
+  const model = string(settings.model);
+  if (!model) return session;
+  const mode = object(settings.collaborationMode).mode;
+  const profileId = string(object(settings.activePermissionProfile).id);
+  // Notifications name these fields differently from thread/start and thread/resume.
+  return {
+    thread: session.thread,
+    model,
+    modelProvider: string(settings.modelProvider) || session.modelProvider,
+    reasoningEffort: string(settings.effort) || null,
+    sandbox: object(settings.sandboxPolicy),
+    activePermissionProfile: profileId ? { id: profileId } : null,
+    approvalPolicy: settings.approvalPolicy,
+    collaborationMode: isCollaborationMode(mode) ? { mode } : session.collaborationMode,
+  };
 }
 
 export function errorMessage(error: unknown): string {

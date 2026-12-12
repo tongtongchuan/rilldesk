@@ -2,14 +2,16 @@
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import { open } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
+  import ActivityDisclosure from "./ActivityDisclosure.svelte";
   import ActivityEntry from "./ActivityEntry.svelte";
+  import ChatIcon, { type ChatIconName } from "./ChatIcon.svelte";
   import DiffView from "./DiffView.svelte";
   import MarkdownMessage from "./MarkdownMessage.svelte";
   import QuestionDialog from "./QuestionDialog.svelte";
   import TurnStatus from "./TurnStatus.svelte";
   import {
-    CodexClient, CodexResponseError, errorMessage, object, string,
-    type Initialization, type JsonObject, type Model, type Page, type Provider,
+    CodexClient, CodexResponseError, errorMessage, isCollaborationMode, object, string, withThreadSettings,
+    type CollaborationMode, type Initialization, type JsonObject, type Model, type Page, type Provider,
     type Providers, type RequestId, type ServerEvent, type Thread, type ThreadSession, type Turn,
   } from "./codex";
   import { providerPresets, type ProviderPreset } from "./provider-presets";
@@ -19,7 +21,8 @@
   import { diffLines, fileChangeLabel, splitDiff } from "./diffs";
   import { toolQuestions, type Answer, type Question, type QuestionRequest } from "./questions";
   import {
-    effectiveSettings, resolveSetting, sessionSettingRows, type Preferences, type WorkspaceConfig, type WorkspacePaths,
+    effectiveSettings, resolveSetting, sessionSettingRows,
+    type Preferences, type SettingId, type WorkspaceConfig, type WorkspacePaths,
   } from "./workspace-config";
 
   type WorkspaceActivity = { draft: string; threadId: string | null };
@@ -46,6 +49,9 @@
 
   const defaults: Preferences = {
     providerId: "", model: "", effort: "", sandbox: "read-only", approval: "on-request", mode: "default",
+  };
+  const composerSettingIcons: Partial<Record<SettingId, ChatIconName>> = {
+    effort: "reasoning", sandbox: "shield", permissionProfile: "shield", approval: "approval",
   };
   const settingsKey = "rilldesk.settings.v1";
 
@@ -97,9 +103,11 @@
   let savingProvider = $state(false);
   let threads = $state<Thread[]>([]);
   let threadsCursor = $state<string | null>(null);
-  let thread = $state<Thread | null>(null);
-  let sessionSettings = $state<Pick<ThreadSession, "approvalPolicy" | "sandbox" | "reasoningEffort">>({});
-  let sessionMode: Preferences["mode"] = "default";
+  let activeSession = $state<ThreadSession | null>(null);
+  const thread = $derived(activeSession?.thread ?? null);
+  let pendingMode = $state<CollaborationMode | null>(null);
+  const sessionMode = $derived(activeSession?.collaborationMode?.mode ?? "default");
+  const turnMode = $derived(pendingMode ?? (activeSession ? sessionMode : prefs.mode));
   let attachedThreadId = $state("");
   let openingThreadId = "";
   let sessionSelection = $state<SessionSelection>(savedSession(saved.workspace));
@@ -169,9 +177,14 @@
     provider: providerSelection, model: modelSelection, providerName: selectedProvider?.name,
     defaultEffort: selectedModel?.defaultReasoningEffort,
   }));
-  const confirmedSettings = $derived(sessionSettingRows(
-    sessionSettings.sandbox, sessionSettings.approvalPolicy, sessionSettings.reasoningEffort,
-  ));
+  const confirmedSettings = $derived.by(() => {
+    if (!activeSession) return [];
+    const { model, modelProvider } = activeSession;
+    const defaultEffort = modelProvider === providerId
+      ? models.find((entry) => entry.model === model)?.defaultReasoningEffort
+      : undefined;
+    return sessionSettingRows(activeSession, defaultEffort);
+  });
   const diffFiles = $derived.by(() => {
     const live = splitDiff(turnDiff);
     const recorded = timeline.flatMap((item) =>
@@ -201,9 +214,15 @@
     return null;
   });
   const workspaceName = $derived(workspace.split(/[\\/]/).filter(Boolean).at(-1) ?? workspace);
-  const activeProvider = $derived(thread?.modelProvider || providerId);
-  const activeModel = $derived(thread ? thread.model : configuredModel);
+  const conversationTitle = $derived(thread ? threadTitle(thread) : "新会话");
+  const activeProvider = $derived(activeSession?.modelProvider || providerId);
+  const activeModel = $derived(activeSession?.model || workspaceSettings.find(({ id }) => id === "model")?.value);
   const activeProviderName = $derived(providers.find(({ id }) => id === activeProvider)?.name ?? activeProvider);
+  const modelContext = $derived(workspace && [activeProviderName, activeModel].filter(Boolean).join(" · "));
+  const composerSettings = $derived((thread ? confirmedSettings : workspaceSettings).flatMap((setting) => {
+    const icon = composerSettingIcons[setting.id];
+    return workspace && icon ? [{ ...setting, icon }] : [];
+  }));
   const reviewStatuses = { accepted: "已批准", declined: "已拒绝", cancelled: "已取消", closed: "请求已结束" };
   const cliVersion = $derived(connection?.userAgent.match(/\/(\d+\.\d+\.\d+[\w.-]*)/)?.[1] ?? "");
 
@@ -353,6 +372,12 @@
     void refreshModels();
   }
 
+  function selectMode(mode: string) {
+    if (!isCollaborationMode(mode)) return;
+    prefs.mode = mode;
+    pendingMode = activeSession && mode === sessionMode ? null : mode;
+  }
+
   async function refreshThreads(cursor: string | null = null) {
     const cwd = workspace;
     const connectionAtRequest = client;
@@ -403,9 +428,8 @@
       void client?.request("thread/unsubscribe", { threadId: attachedThreadId }).catch(() => {});
     }
     attachedThreadId = "";
-    thread = null;
-    sessionSettings = {};
-    sessionMode = "default";
+    activeSession = null;
+    pendingMode = null;
     timeline = [];
     submittedQuestionId = "";
     approvals = [];
@@ -432,10 +456,7 @@
   }
 
   function rememberThread(session: ThreadSession) {
-    thread = { ...session.thread, model: session.model, modelProvider: session.modelProvider };
-    const { sandbox, approvalPolicy, reasoningEffort } = session;
-    sessionSettings = { sandbox, approvalPolicy, reasoningEffort };
-    sessionMode = session.collaborationMode?.mode ?? "default";
+    activeSession = session;
     attachedThreadId = session.thread.id;
     sessionSelection = { kind: "saved", id: session.thread.id };
   }
@@ -548,13 +569,16 @@
         const session = await currentClient.request<ThreadSession>("thread/start", params);
         if (client !== currentClient || !connection) return false;
         rememberThread(session);
+        // A new thread has no mode until its first turn. Resumed threads follow Codex.
+        if (!session.collaborationMode && prefs.mode !== sessionMode) pendingMode = prefs.mode;
       }
       const params: JsonObject = { threadId: attachedThreadId, input: [{ type: "text", text, text_elements: [] }] };
-      const mode = prefs.mode;
-      if (mode !== sessionMode && thread?.model) {
+      const mode = turnMode;
+      const session = activeSession;
+      if (session?.model && mode !== sessionMode) {
         params.collaborationMode = {
           mode, settings: {
-            model: thread.model, reasoning_effort: sessionSettings.reasoningEffort ?? null, developer_instructions: null,
+            model: session.model, reasoning_effort: session.reasoningEffort ?? null, developer_instructions: null,
           },
         };
       }
@@ -564,7 +588,8 @@
       if (client === currentClient && connection && eventsBeforeSend === turnEvents && turn?.status === "inProgress") {
         startTurnActivity(turn.id, turn.startedAt);
       }
-      sessionMode = mode;
+      if (session && activeSession === session && params.collaborationMode) session.collaborationMode = { mode };
+      pendingMode = null;
       if (answer === undefined && prompt === draft) prompt = "";
       return true;
     } catch (error) {
@@ -679,6 +704,9 @@
     }
     if (!forCurrentThread) return;
     switch (method) {
+      case "thread/settings/updated":
+        if (activeSession) activeSession = withThreadSettings(activeSession, object(params.threadSettings));
+        break;
       case "turn/started": {
         const turn = object(params.turn);
         turnEvents++;
@@ -959,35 +987,39 @@
 
 <a class="skip-link" href="#chat-title">跳到会话</a>
 <div class="desktop">
-  <aside class="sidebar">
+  <aside class="sidebar" aria-label="工作区和会话">
     <header class="brand">
       <span class="brand-icon" aria-hidden="true">›_</span>
       <strong>RillDesk</strong>
     </header>
 
-    <button type="button" class="workspace-select" onclick={chooseWorkspace} disabled={busy || connecting}>
-      <span class="folder-icon" aria-hidden="true"></span>
-      <span class="workspace-label">
-        <strong>{workspaceName || "打开工作区"}</strong>
-        {#if workspace}<small title={workspace}>{workspace}</small>{/if}
-      </span>
-      {#if workspace}<span class="switch-icon" aria-hidden="true">↗</span>{/if}
-    </button>
+    <div class="sidebar-actions">
+      <button type="button" class="workspace-select" onclick={chooseWorkspace} title={workspace || undefined} disabled={busy || connecting}>
+        <ChatIcon name="folder" />
+        <span class="workspace-label">
+          <strong>{workspaceName || "打开工作区"}</strong>
+          {#if workspace}<small>{workspace}</small>{/if}
+        </span>
+        {#if workspace}<ChatIcon name="chevron" class="workspace-chevron" />{/if}
+      </button>
 
-    <button type="button" class="new-session" onclick={newThread} disabled={!workspace || busy || connecting}>
-      <span aria-hidden="true">＋</span> 新会话
-    </button>
+      <button type="button" class="new-session" onclick={newThread} disabled={!workspace || busy || connecting}>
+        <ChatIcon name="plus" /> 新会话
+      </button>
+    </div>
 
     <nav class="sessions" aria-labelledby="sessions-title">
       <h2 id="sessions-title">会话</h2>
       {#if threads.length}
         <ul>
           {#each threads as session (session.id)}
+            {@const title = threadTitle(session)}
             <li>
               <button type="button" class="session" class:selected={thread?.id === session.id}
                 aria-current={thread?.id === session.id ? "true" : undefined}
-                disabled={busy || connecting || !connection} onclick={() => resumeThread(session.id)}>
-                {threadTitle(session)}
+                disabled={busy || connecting || !connection} onclick={() => resumeThread(session.id)} title={title}>
+                <ChatIcon name="conversation" />
+                <span>{title}</span>
               </button>
             </li>
           {/each}
@@ -1005,24 +1037,29 @@
         <span class="status-dot" class:ready={Boolean(connection)}></span>
         <span>{connecting ? "正在连接" : connection ? ("Codex " + cliVersion) : "Codex 未连接"}</span>
       </div>
-      <button type="button" class="quiet settings-trigger" onclick={openSettings}>设置</button>
+      <button type="button" class="quiet settings-trigger" aria-haspopup="dialog" onclick={openSettings}>
+        <ChatIcon name="settings" /> 设置
+      </button>
     </footer>
   </aside>
 
   <main class="conversation">
     <header class="topbar">
       <div class="conversation-title">
-        <h1 id="chat-title" tabindex="-1">{thread ? threadTitle(thread) : "新会话"}</h1>
-        {#if activeProviderName}
-          <p>{activeProviderName}{activeModel ? " · " + activeModel : ""}</p>
-        {/if}
+        <h1 id="chat-title" tabindex="-1" title={conversationTitle}>{conversationTitle}</h1>
+        {#if workspaceName}<p class="conversation-workspace" title={workspace}>{workspaceName}</p>{/if}
       </div>
       <div class="conversation-actions">
         {#if workspace}
-          <button type="button" class="quiet" onclick={openSettings}>工作区设置</button>
+          {@const settingsLabel = "工作区设置"}
+          <button type="button" class="quiet" aria-haspopup="dialog" aria-label={settingsLabel} title={settingsLabel} onclick={openSettings}>
+            <ChatIcon name="settings" /> <span>{settingsLabel}</span>
+          </button>
         {/if}
         {#if diffFiles.length}
-          <button type="button" class="secondary" onclick={openDiff}>查看变更</button>
+          <button type="button" class="secondary" aria-haspopup="dialog" onclick={openDiff}>
+            <ChatIcon name="diff" /> <span>查看变更</span>
+          </button>
         {/if}
       </div>
     </header>
@@ -1037,8 +1074,6 @@
             {#if !workspace}
               <p>打开项目文件夹，在本地使用 Codex。</p>
               <button type="button" class="primary" onclick={chooseWorkspace}>选择文件夹</button>
-            {:else if connection && !switching}
-              <p>在下方输入任务。可在设置中为这个工作区选择模型和权限。</p>
             {/if}
           </div>
         {:else}
@@ -1051,7 +1086,8 @@
             {#if "status" in entry}
               <ActivityEntry {entry} />
             {:else}
-              <article class="message" class:user={entry.kind === "user"} aria-label={entry.kind === "user" ? "用户消息" : undefined}>
+              <article class="message" class:user={entry.kind === "user"} class:plan-message={entry.kind === "plan"}
+                aria-label={entry.kind === "user" ? "用户消息" : undefined}>
                 {#if entry.kind === "user"}
                   <div class="message-body">{entry.text || "…"}</div>
                 {:else}
@@ -1072,7 +1108,7 @@
           {#each approvals as approval (approval.key)}
             {#if approval.status === "pending"}
               <section class="approval">
-                <h2>{approval.label}</h2>
+                <h2><ChatIcon name="shield" /> {approval.label}</h2>
                 {#if approval.detail}<pre>{approval.detail}</pre>{/if}
                 {#if approval.cwd}<p class="tool-cwd">工作目录 <code>{approval.cwd}</code></p>{/if}
                 {#if approval.reason}<p>{approval.reason}</p>{/if}
@@ -1088,14 +1124,12 @@
                 </div>
               </section>
             {:else}
-              <details class="tool-entry">
-                <summary>{approval.label} <strong>{reviewStatuses[approval.status]}</strong>
-                  {#if approval.detail && approval.kind === "decision"}<code>{approval.detail}</code>{/if}
-                </summary>
+              <ActivityDisclosure icon="shield" label={approval.label} status={reviewStatuses[approval.status]}
+                preview={approval.kind === "decision" ? approval.detail : undefined}>
                 {#if approval.kind === "permissions"}<pre>{approval.detail}</pre>{/if}
                 {#if approval.cwd}<p class="tool-cwd">工作目录 <code>{approval.cwd}</code></p>{/if}
                 {#if approval.reason}<p class="tool-cwd">{approval.reason}</p>{/if}
-              </details>
+              </ActivityDisclosure>
             {/if}
           {/each}
         {/if}
@@ -1106,7 +1140,8 @@
       <div class="content-width">
         {#if failure}
           <div class="error-banner">
-            <p role="alert">{failure}</p>
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex (allow keyboard scrolling of long errors in WebKit) -->
+            <p role="alert" tabindex="0">{failure}</p>
             {#if !connection}
               <button type="button" class="quiet" disabled={connecting} onclick={openSettings}>检查连接</button>
             {:else}
@@ -1124,9 +1159,11 @@
             {/each}
           </div>
         {/if}
+        <TurnStatus label={workLabel} startedAt={activeTurn?.startedAt ?? null}
+          active={Boolean(workLabel && (submitting || switching || (currentTurn && !waitingForQuestion && !waitingForApproval)))} />
         <form class="composer" onsubmit={(event) => { event.preventDefault(); void sendPrompt(); }}>
           <label class="visually-hidden" for="prompt">输入任务</label>
-          <textarea id="prompt" rows="3" bind:this={composer} bind:value={prompt}
+          <textarea id="prompt" rows="2" bind:this={composer} bind:value={prompt}
             placeholder={workspace ? "让 Codex 做什么？" : "打开工作区后开始会话"}
             disabled={!workspace}
             onkeydown={(event) => {
@@ -1137,20 +1174,41 @@
             }}></textarea>
           <div class="composer-actions">
             <div class="composer-context">
+              {#if modelContext}
+                <span class="composer-detail composer-model" title={modelContext}>
+                  <ChatIcon name="model" />
+                  <span class="detail-text">
+                    {activeModel}{#if activeProviderName}<span class="composer-provider">&nbsp;· {activeProviderName}</span>{/if}
+                  </span>
+                </span>
+              {/if}
+              {#each composerSettings as { id, label, value, icon } (id)}
+                <span class="composer-detail composer-setting" title={label + " · " + value}>
+                  <ChatIcon name={icon} />
+                  <span class="visually-hidden">{label} </span><span class="detail-text">{value}</span>
+                </span>
+              {/each}
               <div class="mode-control">
+                <ChatIcon name="plan" />
                 <label class="visually-hidden" for="turn-mode">会话模式</label>
-                <select id="turn-mode" bind:value={prefs.mode} disabled={!workspace || busy}>
+                <select id="turn-mode" value={turnMode} onchange={(event) => selectMode(event.currentTarget.value)}
+                  disabled={!workspace || busy}>
                   <option value="default">默认模式</option>
                   <option value="plan">计划模式</option>
                 </select>
+                <ChatIcon name="chevron" class="mode-chevron" />
               </div>
-              <TurnStatus label={workLabel} startedAt={activeTurn?.startedAt ?? null}
-                active={Boolean(workLabel && (submitting || switching || (currentTurn && !waitingForQuestion && !waitingForApproval)))} />
             </div>
             {#if currentTurn}
-              <button type="button" class="secondary" disabled={interrupting} onclick={interrupt}>停止</button>
+              <button type="button" class="composer-submit" disabled={interrupting} onclick={interrupt}>
+                <ChatIcon name="stop" /> 停止
+              </button>
             {:else}
-              <button type="submit" class="primary" disabled={busy || !workspace || !connection || !threadReady || !prompt.trim()}>发送</button>
+              {#if workspace}<kbd class="composer-shortcut" aria-hidden="true">Ctrl / ⌘ + ↵</kbd>{/if}
+              <button type="submit" class="composer-submit" aria-keyshortcuts="Control+Enter Meta+Enter"
+                disabled={busy || !workspace || !connection || !threadReady || !prompt.trim()}>
+                <ChatIcon name="send" /> 发送
+              </button>
             {/if}
           </div>
         </form>
@@ -1172,7 +1230,7 @@
       <p class="muted path"><code>{workspace}</code></p>
       <h3>新会话</h3>
       <dl class="effective-settings">
-        {#each workspaceSettings as setting (setting.label)}
+        {#each workspaceSettings as setting (setting.id)}
           <div>
             <dt>{setting.label}</dt>
             <dd>
@@ -1188,7 +1246,7 @@
         <dl class="effective-settings">
           <div><dt>供应商</dt><dd>{activeProviderName}</dd></div>
           <div><dt>模型</dt><dd>{activeModel || "Codex 默认"}</dd></div>
-          {#each confirmedSettings as setting (setting.label)}
+          {#each confirmedSettings as setting (setting.id)}
             <div><dt>{setting.label}</dt><dd>{setting.value}</dd></div>
           {/each}
         </dl>

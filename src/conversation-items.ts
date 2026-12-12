@@ -32,6 +32,7 @@ type ToolEntry = EntryId & {
   kind: "tool";
   status: ActivityStatus;
   label: string;
+  icon?: "terminal" | "diff" | "shield" | "agents";
   text: string;
   progress?: string;
   argumentsText?: string;
@@ -87,7 +88,11 @@ export function planProgress(turnId: string, params: JsonObject): PlanProgress |
     .map(({ step, status }) => ({ text: string(step), status: string(status) }))
     .filter(({ text }) => text) : [];
   if (!steps.length) return null;
-  return { id: "plan-progress:" + turnId, turnId, kind: "planProgress", status: "inProgress", explanation: string(params.explanation), steps };
+  return {
+    id: "plan-progress:" + turnId, turnId, kind: "planProgress",
+    status: steps.every((step) => step.status === "completed") ? "completed" : "inProgress",
+    explanation: string(params.explanation), steps,
+  };
 }
 
 export function automaticReview(params: JsonObject, completed: boolean): ToolEntry | null {
@@ -104,6 +109,7 @@ export function automaticReview(params: JsonObject, completed: boolean): ToolEnt
     turnId: string(params.turnId),
     kind: "tool",
     label: "自动审批",
+    icon: "shield",
     text: string(action.command) || string(action.program) || string(action.target)
       || target || files || (action.type === "requestPermissions" ? "额外权限" : ""),
     cwd: string(action.cwd),
@@ -130,12 +136,12 @@ export function entryFrom(item: JsonObject, turnId: string, phase: Turn["status"
       return { ...activity, kind: "reasoning", summary: Array.isArray(item.summary) ? item.summary.map(string) : [] };
     case "commandExecution":
       return {
-        ...activity, kind: "tool", label: "命令", text: string(item.command),
+        ...activity, kind: "tool", label: "命令", icon: "terminal", text: string(item.command),
         cwd: string(item.cwd), output: string(item.aggregatedOutput), durationMs,
         exitCode: typeof item.exitCode === "number" ? item.exitCode : undefined,
       };
     case "fileChange":
-      return { ...activity, kind: "tool", label: "文件变更", text: "", changes: fileChanges(item.changes) };
+      return { ...activity, kind: "tool", label: "文件变更", icon: "diff", text: "", changes: fileChanges(item.changes) };
     case "mcpToolCall": {
       const result = object(item.result);
       return {
@@ -151,7 +157,7 @@ export function entryFrom(item: JsonObject, turnId: string, phase: Turn["status"
       };
     case "collabAgentToolCall":
     case "collabToolCall":
-      return { ...activity, kind: "tool", label: "子代理工具", text: string(item.tool), argumentsText: string(item.prompt) };
+      return { ...activity, kind: "tool", label: "子代理工具", icon: "agents", text: string(item.tool), argumentsText: string(item.prompt) };
     case "webSearch": {
       const action = object(item.action);
       const query = Array.isArray(action.queries) ? action.queries.map(string).filter(Boolean).join(" · ") : "";
