@@ -10,9 +10,9 @@
   import QuestionDialog from "./QuestionDialog.svelte";
   import TurnStatus from "./TurnStatus.svelte";
   import {
-    CodexClient, CodexResponseError, errorMessage, object, string,
+    CodexClient, CodexResponseError, errorMessage, object, string, withThreadSettings,
     type Initialization, type JsonObject, type Model, type Page, type Provider,
-    type Providers, type RequestId, type ServerEvent, type SessionSettings, type Thread, type ThreadSession, type Turn,
+    type Providers, type RequestId, type ServerEvent, type Thread, type ThreadSession, type Turn,
   } from "./codex";
   import { providerPresets, type ProviderPreset } from "./provider-presets";
 
@@ -103,9 +103,8 @@
   let savingProvider = $state(false);
   let threads = $state<Thread[]>([]);
   let threadsCursor = $state<string | null>(null);
-  let thread = $state<Thread | null>(null);
-  let sessionSettings = $state<SessionSettings>({});
-  let sessionMode: Preferences["mode"] = "default";
+  let activeSession = $state<ThreadSession | null>(null);
+  const thread = $derived(activeSession?.thread ?? null);
   let attachedThreadId = $state("");
   let openingThreadId = "";
   let sessionSelection = $state<SessionSelection>(savedSession(saved.workspace));
@@ -175,7 +174,14 @@
     provider: providerSelection, model: modelSelection, providerName: selectedProvider?.name,
     defaultEffort: selectedModel?.defaultReasoningEffort,
   }));
-  const confirmedSettings = $derived(sessionSettingRows(sessionSettings));
+  const confirmedSettings = $derived.by(() => {
+    if (!activeSession) return [];
+    const { model, modelProvider } = activeSession;
+    const defaultEffort = modelProvider === providerId
+      ? models.find((entry) => entry.model === model)?.defaultReasoningEffort
+      : undefined;
+    return sessionSettingRows(activeSession, defaultEffort);
+  });
   const diffFiles = $derived.by(() => {
     const live = splitDiff(turnDiff);
     const recorded = timeline.flatMap((item) =>
@@ -206,8 +212,8 @@
   });
   const workspaceName = $derived(workspace.split(/[\\/]/).filter(Boolean).at(-1) ?? workspace);
   const conversationTitle = $derived(thread ? threadTitle(thread) : "新会话");
-  const activeProvider = $derived(thread?.modelProvider || providerId);
-  const activeModel = $derived(thread ? thread.model : configuredModel);
+  const activeProvider = $derived(activeSession?.modelProvider || providerId);
+  const activeModel = $derived(activeSession?.model ?? configuredModel);
   const activeProviderName = $derived(providers.find(({ id }) => id === activeProvider)?.name ?? activeProvider);
   const modelContext = $derived([activeProviderName, activeModel].filter(Boolean).join(" · "));
   const composerSettings = $derived((thread ? confirmedSettings : workspaceSettings).flatMap((setting) => {
@@ -413,9 +419,7 @@
       void client?.request("thread/unsubscribe", { threadId: attachedThreadId }).catch(() => {});
     }
     attachedThreadId = "";
-    thread = null;
-    sessionSettings = {};
-    sessionMode = "default";
+    activeSession = null;
     timeline = [];
     submittedQuestionId = "";
     approvals = [];
@@ -442,10 +446,7 @@
   }
 
   function rememberThread(session: ThreadSession) {
-    thread = { ...session.thread, model: session.model, modelProvider: session.modelProvider };
-    const { activePermissionProfile, sandbox, approvalPolicy, reasoningEffort } = session;
-    sessionSettings = { activePermissionProfile, sandbox, approvalPolicy, reasoningEffort };
-    sessionMode = session.collaborationMode?.mode ?? "default";
+    activeSession = session;
     attachedThreadId = session.thread.id;
     sessionSelection = { kind: "saved", id: session.thread.id };
   }
@@ -561,10 +562,11 @@
       }
       const params: JsonObject = { threadId: attachedThreadId, input: [{ type: "text", text, text_elements: [] }] };
       const mode = prefs.mode;
-      if (mode !== sessionMode && thread?.model) {
+      const session = activeSession;
+      if (session?.model && mode !== (session.collaborationMode?.mode ?? "default")) {
         params.collaborationMode = {
           mode, settings: {
-            model: thread.model, reasoning_effort: sessionSettings.reasoningEffort ?? null, developer_instructions: null,
+            model: session.model, reasoning_effort: session.reasoningEffort ?? null, developer_instructions: null,
           },
         };
       }
@@ -574,7 +576,7 @@
       if (client === currentClient && connection && eventsBeforeSend === turnEvents && turn?.status === "inProgress") {
         startTurnActivity(turn.id, turn.startedAt);
       }
-      sessionMode = mode;
+      if (session && activeSession === session && params.collaborationMode) session.collaborationMode = { mode };
       if (answer === undefined && prompt === draft) prompt = "";
       return true;
     } catch (error) {
@@ -689,6 +691,9 @@
     }
     if (!forCurrentThread) return;
     switch (method) {
+      case "thread/settings/updated":
+        if (activeSession) activeSession = withThreadSettings(activeSession, object(params.threadSettings));
+        break;
       case "turn/started": {
         const turn = object(params.turn);
         turnEvents++;
@@ -1033,8 +1038,9 @@
       </div>
       <div class="conversation-actions">
         {#if workspace}
-          <button type="button" class="quiet" aria-haspopup="dialog" title="工作区设置" onclick={openSettings}>
-            <ChatIcon name="settings" /> <span>工作区设置</span>
+          {@const settingsLabel = "工作区设置"}
+          <button type="button" class="quiet" aria-haspopup="dialog" aria-label={settingsLabel} title={settingsLabel} onclick={openSettings}>
+            <ChatIcon name="settings" /> <span>{settingsLabel}</span>
           </button>
         {/if}
         {#if diffFiles.length}
@@ -1121,7 +1127,8 @@
       <div class="content-width">
         {#if failure}
           <div class="error-banner">
-            <p role="alert">{failure}</p>
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex (allow keyboard scrolling of long errors in WebKit) -->
+            <p role="alert" tabindex="0">{failure}</p>
             {#if !connection}
               <button type="button" class="quiet" disabled={connecting} onclick={openSettings}>检查连接</button>
             {:else}

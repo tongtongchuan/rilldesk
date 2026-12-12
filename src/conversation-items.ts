@@ -88,7 +88,11 @@ export function planProgress(turnId: string, params: JsonObject): PlanProgress |
     .map(({ step, status }) => ({ text: string(step), status: string(status) }))
     .filter(({ text }) => text) : [];
   if (!steps.length) return null;
-  return { id: "plan-progress:" + turnId, turnId, kind: "planProgress", status: "inProgress", explanation: string(params.explanation), steps };
+  return {
+    id: "plan-progress:" + turnId, turnId, kind: "planProgress",
+    status: steps.every((step) => step.status === "completed") ? "completed" : "inProgress",
+    explanation: string(params.explanation), steps,
+  };
 }
 
 export function automaticReview(params: JsonObject, completed: boolean): ToolEntry | null {

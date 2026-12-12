@@ -152,10 +152,13 @@ export function effectiveSettings(
   ];
 }
 
-export function sessionSettingRows({ activePermissionProfile, sandbox, approvalPolicy, reasoningEffort }: SessionSettings) {
+export function sessionSettingRows(
+  { activePermissionProfile, sandbox, approvalPolicy, reasoningEffort }: SessionSettings,
+  defaultEffort?: string,
+) {
   const profileId = string(activePermissionProfile?.id);
   return [
-    settingRow("effort", reasoningEffort ?? ""),
+    settingRow("effort", reasoningEffort || defaultEffort || "按模型默认"),
     profileId ? settingRow("permissionProfile", profileId) : settingRow("sandbox", format(sandbox?.type, sandboxLabels)),
     settingRow("approval", format(approvalPolicy, approvalLabels)),
   ].filter(({ value }) => value);

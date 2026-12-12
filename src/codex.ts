@@ -88,6 +88,24 @@ export function string(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+export function withThreadSettings(session: ThreadSession, settings: JsonObject): ThreadSession {
+  const model = string(settings.model);
+  if (!model) return session;
+  const mode = object(settings.collaborationMode).mode;
+  const profileId = string(object(settings.activePermissionProfile).id);
+  // Notifications name these fields differently from thread/start and thread/resume.
+  return {
+    thread: session.thread,
+    model,
+    modelProvider: string(settings.modelProvider) || session.modelProvider,
+    reasoningEffort: string(settings.effort) || null,
+    sandbox: object(settings.sandboxPolicy),
+    activePermissionProfile: profileId ? { id: profileId } : null,
+    approvalPolicy: settings.approvalPolicy,
+    collaborationMode: mode === "plan" || mode === "default" ? { mode } : session.collaborationMode,
+  };
+}
+
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
