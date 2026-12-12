@@ -1,17 +1,12 @@
 <script lang="ts">
-  import { errorMessage, type JsonObject, type Provider } from "../codex/client";
+  import { errorMessage, type Provider } from "../codex/client";
+  import { canEditKey, providerDraft, type ProviderDraft } from "./provider-config";
   import { providerPresets, type ProviderPreset } from "./provider-presets";
   import type { Settings } from "./settings.svelte";
 
   let { settings, connected }: { settings: Settings; connected: boolean } = $props();
 
-  type ProviderForm = {
-    original?: Provider;
-    preset: ProviderPreset | null;
-    name: string;
-    baseUrl: string;
-    envKey: string;
-  };
+  type ProviderForm = ProviderDraft & { preset: ProviderPreset | null };
 
   let providerForm = $state<ProviderForm | null>(null);
   let savingProvider = $state(false);
@@ -19,13 +14,7 @@
 
   function editProvider(provider?: Provider) {
     settings.providerError = "";
-    providerForm = {
-      original: provider,
-      preset: null,
-      name: provider?.name ?? "",
-      baseUrl: provider?.baseUrl ?? "",
-      envKey: provider?.settings.type === "customGateway" ? provider.settings.auth.envKey ?? "" : "",
-    };
+    providerForm = { ...providerDraft(provider), preset: null };
   }
 
   function chooseProviderPreset(preset: ProviderPreset | null) {
@@ -40,39 +29,12 @@
     }
   }
 
-  function editableKey(form: ProviderForm) {
-    return form.original?.settings.type !== "customGateway"
-      || form.original.settings.auth.mode !== "externallyConfigured";
-  }
-
   async function saveProvider() {
     if (!connected || !providerForm || savingProvider) return;
-    const form = providerForm;
-    const original = form.original;
-    const name = form.name.trim();
-    const baseUrl = form.baseUrl.trim();
-    const envKey = form.envKey.trim();
-    if (!name || (!original && !baseUrl)) {
-      settings.providerError = "请输入名称和 Base URL。";
-      return;
-    }
-
     savingProvider = true;
     settings.providerError = "";
     try {
-      if (baseUrl && !["http:", "https:"].includes(new URL(baseUrl).protocol)) {
-        throw new Error("Base URL 使用 HTTP 或 HTTPS。");
-      }
-      const patch: JsonObject = { type: "customGateway" };
-      const originalKey = original?.settings.type === "customGateway" ? original.settings.auth.envKey ?? "" : "";
-      if (!original || name !== original.name) patch.name = name;
-      if (baseUrl && baseUrl !== original?.baseUrl) patch.baseUrl = baseUrl;
-      if (editableKey(form) && envKey !== originalKey) patch.envKey = envKey || null;
-
-      if (Object.keys(patch).length > 1) {
-        if (original) patch.providerId = original.id;
-        await settings.saveProvider(patch);
-      }
+      await settings.saveProvider(providerForm);
       providerForm = null;
     } catch (error) {
       settings.providerError = errorMessage(error);
@@ -96,7 +58,7 @@
   </select>
   <button type="button" class="secondary" disabled={!connected || savingProvider} onclick={() => editProvider()}>添加</button>
   {#if selectedProvider?.canEdit && selectedProvider.settings.type === "customGateway"}
-    <button type="button" class="secondary" disabled={savingProvider} onclick={() => editProvider(selectedProvider)}>编辑</button>
+    <button type="button" class="secondary" disabled={!connected || savingProvider} onclick={() => editProvider(selectedProvider)}>编辑</button>
   {/if}
 </div>
 
@@ -136,17 +98,21 @@
         required={!providerForm.original} placeholder="https://gateway.example/v1"
         autocapitalize="none" spellcheck="false" />
     </div>
-    {#if editableKey(providerForm)}
+    {#if canEditKey(providerForm.original)}
       <div class="field">
         <label for="provider-key">API Key 环境变量名</label>
         <input id="provider-key" name="provider-key" bind:value={providerForm.envKey}
           placeholder="可留空" autocapitalize="none" spellcheck="false" />
       </div>
     {/if}
-    {#if settings.providerError}<p class="form-error" role="alert">{settings.providerError}</p>{/if}
+    {#if !connected}
+      <p class="form-error" role="alert">Codex 未连接，请重新连接后再保存。</p>
+    {:else if settings.providerError}
+      <p class="form-error" role="alert">{settings.providerError}</p>
+    {/if}
     <div class="action-row">
       <button type="button" class="quiet" disabled={savingProvider} onclick={() => providerForm = null}>取消</button>
-      <button type="submit" class="primary" disabled={savingProvider}>保存到 Codex 配置</button>
+      <button type="submit" class="primary" disabled={!connected || savingProvider}>保存到 Codex 配置</button>
     </div>
   </form>
 {/if}

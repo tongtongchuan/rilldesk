@@ -41,9 +41,9 @@
         {/if}
       </div>
     {:else}
-      {#if chat.timeline.historyCursor}
-        <button type="button" class="quiet older" disabled={chat.loadingHistory}
-          onclick={() => chat.readHistory(chat.timeline.historyCursor)}>
+      {#if chat.hasOlder}
+        <button type="button" class="quiet older" disabled={chat.loadingHistory || !chat.attachedThreadId}
+          onclick={() => chat.loadOlder()}>
           {chat.loadingHistory ? "正在加载…" : "加载更早的消息"}
         </button>
       {/if}

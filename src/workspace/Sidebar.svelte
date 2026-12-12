@@ -51,8 +51,9 @@
           </li>
         {/each}
       </ul>
-      {#if chat.threads.cursor}
-        <button type="button" class="quiet" onclick={() => chat.threads.refresh(chat.threads.cursor)}>加载更多会话</button>
+      {#if chat.threads.hasMore}
+        <button type="button" class="quiet" disabled={chat.threads.loading || !chat.connection.info}
+          onclick={() => chat.threads.loadMore()}>加载更多会话</button>
       {/if}
     {:else if chat.workspace.path}
       <p class="muted sidebar-empty">{chat.connection.connecting ? "正在连接…" : "此工作区暂无会话"}</p>

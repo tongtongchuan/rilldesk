@@ -14,6 +14,12 @@ test("restores a workspace, merges overlapping pages and keeps drafts and sessio
   await page.getByText("加载更早的消息").click();
   await expect(page.getByText("更早的消息", { exact: true })).toBeVisible();
   await expect(page.getByText("历史消息", { exact: true })).toHaveCount(1);
+  await expect(page.getByText("加载更早的消息")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "加载更多会话" }).click();
+  await expect(page.getByRole("button", { name: "旧会话" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "进行中的会话" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "加载更多会话" })).toHaveCount(0);
 
   await page.locator(".workspace-select").click();
   await expect(prompt).toHaveValue("");
@@ -74,6 +80,54 @@ test("uses provider and mode preferences for a new thread", async ({ page }) => 
   });
 });
 
+test("keeps the provider draft and disables saving until Codex reconnects", async ({ page }) => {
+  await page.getByRole("button", { name: "工作区设置" }).click();
+  await page.getByRole("button", { name: "添加" }).click();
+  const form = page.getByRole("form", { name: "添加供应商" });
+  await form.getByLabel("Ollama").check();
+  const url = form.getByLabel("Base URL");
+  await url.fill("http://localhost:11435/v1");
+  const save = form.getByRole("button", { name: "保存到 Codex 配置" });
+  await expect(save).toBeEnabled();
+  await page.evaluate(() => window.codex.disconnect());
+  await expect(save).toBeDisabled();
+  await expect(form.getByRole("alert")).toContainText("重新连接");
+  await url.press("Enter");
+  expect(await page.evaluate(() => window.codex.calls.some(({ method }) => method === "modelProvider/config/write"))).toBe(false);
+
+  await page.getByRole("button", { name: "重新连接" }).click();
+  await expect(save).toBeEnabled();
+  await expect(form.getByRole("alert")).toHaveCount(0);
+  await expect(url).toHaveValue("http://localhost:11435/v1");
+  await save.click();
+  await expect(page.getByLabel("模型供应商")).toHaveValue("local");
+  const writes = await page.evaluate(() => window.codex.calls.filter(({ method }) => method === "modelProvider/config/write"));
+  expect(writes.map(({ params }) => params?.settings)).toEqual([
+    { type: "customGateway", name: "Ollama", baseUrl: "http://localhost:11435/v1" },
+  ]);
+});
+
+test("skips unchanged provider edits and writes only the fields that changed", async ({ page }) => {
+  await page.getByRole("button", { name: "工作区设置" }).click();
+  await page.getByRole("button", { name: "添加" }).click();
+  await page.getByLabel("OpenRouter").check();
+  const save = page.getByRole("button", { name: "保存到 Codex 配置" });
+  const edit = page.getByRole("button", { name: "编辑" });
+  await save.click();
+  await edit.click();
+  await save.click();
+  await expect(save).toHaveCount(0);
+  await edit.click();
+  await page.getByLabel("API Key 环境变量名").fill("");
+  await save.click();
+  await expect(save).toHaveCount(0);
+  const writes = await page.evaluate(() => window.codex.calls.filter(({ method }) => method === "modelProvider/config/write"));
+  expect(writes.map(({ params }) => params?.settings)).toEqual([
+    { type: "customGateway", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", envKey: "OPENROUTER_API_KEY" },
+    { type: "customGateway", providerId: "local", envKey: null },
+  ]);
+});
+
 test("queues questions behind a diff and routes answers and approvals to the right requests", async ({ page }) => {
   await page.getByRole("button", { name: "发送" }).click();
   await page.evaluate(() => {
@@ -92,6 +146,7 @@ test("queues questions behind a diff and routes answers and approvals to the rig
   });
   await expect(page.getByRole("dialog", { name: "Codex 的问题" })).toHaveCount(0);
   await page.getByRole("button", { name: "关闭" }).click();
+  await expect(page.getByText("等待回答", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "回答 Codex 的问题" }).click();
   await page.getByLabel("你的回答").fill("这里");
   await page.getByRole("button", { name: "稍后回答" }).click();
@@ -101,6 +156,7 @@ test("queues questions behind a diff and routes answers and approvals to the rig
   await expect(page.getByText("等待审批")).toBeVisible();
   await page.getByRole("button", { name: "批准一次" }).click();
   await expect(page.getByText("已批准")).toBeVisible();
+  await expect(page.getByText("正在工作", { exact: true })).toBeVisible();
   const calls = await page.evaluate(() => window.codex.calls);
   expect(calls.find(({ id }) => id === "q")?.result).toEqual({ answers: { location: { answers: ["user_note: 这里"] } } });
   expect(calls.find(({ id }) => id === 100)?.result).toEqual({ decision: "accept" });

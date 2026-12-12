@@ -1,10 +1,9 @@
-import { object, string, type JsonObject, type Page, type Thread, type Turn } from "../codex/client";
+import { object, string, type JsonObject, type Thread, type Turn } from "../codex/client";
 import { splitDiff, summarizeChange } from "../diff/diffs";
 import { automaticReview, entryFrom, fileChanges, planProgress, type Entry } from "./conversation-items";
 
 export class Timeline {
   entries = $state<Entry[]>([]);
-  historyCursor = $state<string | null>(null);
   turnDiff = $state("");
 
   constructor(
@@ -37,26 +36,24 @@ export class Timeline {
   reset() {
     this.entries = [];
     this.turnDiff = "";
-    this.historyCursor = null;
   }
 
-  mergeHistory(history: Page<Turn>, cursor: string | null, currentTurn: string) {
+  mergeHistory(turns: Turn[], older: boolean, currentTurn: string) {
     const thread = this.getThread();
     const cached = new Map(this.entries.map((entry) => [entry.id, entry]));
     const restoredTurn = thread?.status?.type === "active"
-      ? history.data.find(({ status }) => status === "inProgress")
+      ? turns.find(({ status }) => status === "inProgress")
       : undefined;
-    const entries = history.data.slice().reverse().flatMap((turn) => {
+    const entries = turns.slice().reverse().flatMap((turn) => {
       const active = turn.id === currentTurn || turn.id === restoredTurn?.id;
       const phase = turn.status === "inProgress" && !active ? "interrupted" : turn.status;
       return turn.items.map((item) => entryFrom(item, turn.id, phase))
         .filter((entry): entry is Entry => entry !== null)
         .map((entry) => phase === "inProgress" ? cached.get(entry.id) ?? entry : entry);
     });
-    if (cursor !== null) {
+    if (older) {
       this.entries = [...entries.filter(({ id }) => !cached.has(id)), ...this.entries];
-      this.historyCursor = history.nextCursor;
-      return;
+      return { restoredTurn: undefined, keptOlder: false };
     }
 
     // A reconnect can overlap both older pages and events received while resuming.
@@ -64,9 +61,8 @@ export class Timeline {
     const overlap = this.entries.findIndex(({ id }) => ids.has(id));
     const first = Math.max(0, overlap);
     this.entries = [...this.entries.slice(0, first), ...entries, ...this.entries.slice(first).filter(({ id }) => !ids.has(id))];
-    if (first === 0) this.historyCursor = history.nextCursor;
     this.onOutput();
-    return restoredTurn;
+    return { restoredTurn, keptOlder: first > 0 };
   }
 
   finishActivities(turnId: string, status: "interrupted" | "ended") {

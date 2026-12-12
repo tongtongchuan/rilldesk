@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
-  errorMessage, type JsonObject, type Model, type Page, type Provider, type Providers, type ThreadSession,
+  errorMessage, type Model, type Page, type Provider, type Providers, type ThreadSession,
 } from "../codex/client";
 import type { Connection } from "../codex/connection.svelte";
 import type { Workspace } from "../workspace/workspace.svelte";
+import { providerPatch, type ProviderDraft } from "./provider-config";
 import { effectiveSettings, resolveSetting, sessionSettingRows, type WorkspaceConfig, type WorkspacePaths } from "./workspace-config";
 
 export class Settings {
@@ -158,9 +159,11 @@ export class Settings {
     void this.refreshModels();
   }
 
-  async saveProvider(patch: JsonObject) {
+  async saveProvider(draft: ProviderDraft) {
     const client = this.connection.client;
-    if (!client) throw new Error("Codex 未连接");
+    if (!client || !this.connection.info) throw new Error("请先重新连接 Codex。");
+    const patch = providerPatch(draft);
+    if (!patch) return;
     const { provider } = await client.request<{ provider: Provider }>(
       "modelProvider/config/write", { settings: patch },
     );

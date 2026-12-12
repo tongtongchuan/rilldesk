@@ -7,7 +7,7 @@ import { Reviews } from "../requests/reviews.svelte";
 import { ThreadList } from "../workspace/threads.svelte";
 import type { Workspace } from "../workspace/workspace.svelte";
 import { Timeline } from "./timeline.svelte";
-import { textInput, threadParams, turnParams } from "./turn-params";
+import { sessionMode, textInput, threadParams, turnParams } from "./turn-params";
 
 type TurnResult = Exclude<Turn["status"], "inProgress">;
 
@@ -18,12 +18,14 @@ export class Conversation {
   activeSession = $state<ThreadSession | null>(null);
   thread = $derived(this.activeSession?.thread ?? null);
   private pendingMode = $state<CollaborationMode | null>(null);
-  private sessionMode = $derived(this.activeSession?.collaborationMode?.mode ?? "default");
+  private sessionMode = $derived(sessionMode(this.activeSession));
   turnMode = $derived.by(() => this.pendingMode ?? (this.activeSession ? this.sessionMode : this.workspace.prefs.mode));
   attachedThreadId = $state("");
   private openingThreadId = "";
   loadingHistory = $state(false);
   private historyRequest = 0;
+  private historyCursor = $state<string | null>(null);
+  hasOlder = $derived(Boolean(this.historyCursor));
   switching = $state(false);
   activeTurn = $state<{ id: string; startedAt: number } | null>(null);
   lastTurnStatus = $state<TurnResult | null>(null);
@@ -69,6 +71,7 @@ export class Conversation {
     this.attachedThreadId = "";
     this.activeSession = null;
     this.pendingMode = null;
+    this.historyCursor = null;
     this.timeline.reset();
     this.reviews.reset();
     this.activeTurn = null;
@@ -139,7 +142,11 @@ export class Conversation {
     this.loadingHistory = false;
   }
 
-  async readHistory(cursor: string | null) {
+  loadOlder() {
+    if (this.historyCursor) return this.readHistory(this.historyCursor);
+  }
+
+  private async readHistory(cursor: string | null) {
     const currentClient = this.connection.client;
     const threadId = this.attachedThreadId;
     if (!currentClient || !threadId || this.loadingHistory) return;
@@ -151,7 +158,8 @@ export class Conversation {
         threadId, cursor, limit: 20, sortDirection: "desc", itemsView: "full",
       });
       if (this.historyRequest !== request || this.connection.client !== currentClient || this.attachedThreadId !== threadId) return;
-      const restoredTurn = this.timeline.mergeHistory(history, cursor, this.currentTurn);
+      const { restoredTurn, keptOlder } = this.timeline.mergeHistory(history.data, cursor !== null, this.currentTurn);
+      if (!keptOlder) this.historyCursor = history.nextCursor;
       if (cursor === null && eventsBeforeRequest === this.turnEvents && !this.currentTurn) {
         if (restoredTurn) {
           this.startTurnActivity(restoredTurn.id, restoredTurn.startedAt);

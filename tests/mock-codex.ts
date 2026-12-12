@@ -42,16 +42,26 @@ export function mockCodex() {
   const session = { model: "original", modelProvider: "openai", collaborationMode: { mode: "default" } };
   const active = { id: "turn", status: "inProgress" };
   const agent = { id: "agent", type: "agentMessage", text: "历史消息" };
+  let gateway: JsonObject = {};
 
   function respond(method: string, params: JsonObject) {
     switch (method) {
       case "initialize": return { userAgent: "codex/0.1.0", codexHome: "/home/test" };
       case "modelProvider/list": return { data: [{ id: "openai", name: "OpenAI" }], defaultProviderId: "openai" };
       case "model/list": return { data: [] };
-      case "modelProvider/config/write": return { provider: { id: "local", name: "Ollama", settings: { type: "customGateway" } } };
+      case "modelProvider/config/write": {
+        gateway = { ...gateway, ...params.settings as JsonObject };
+        return { provider: {
+          id: "local", name: gateway.name, baseUrl: gateway.baseUrl, canEdit: true,
+          settings: { type: "customGateway", auth: { mode: "envVar", envKey: gateway.envKey } },
+        } };
+      }
       case "config/read": return { config: { model: "inherited" }, origins: {} };
       case "configRequirements/read": return { requirements: null };
-      case "thread/list": return { data: params.cwd === "/project" ? [saved, live] : [], nextCursor: null };
+      case "thread/list":
+        if (params.cwd !== "/project") return { data: [], nextCursor: null };
+        if (params.cursor === "more") return { data: [live, { ...saved, id: "old", name: "旧会话" }], nextCursor: null };
+        return { data: [saved, live], nextCursor: "more" };
       case "thread/resume": return { ...session, thread: params.threadId === "live" ? live : saved };
       case "thread/start": return { ...session, model: params.model, thread: { id: "new" }, collaborationMode: null };
       case "thread/unsubscribe":

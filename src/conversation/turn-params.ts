@@ -16,9 +16,13 @@ export function textInput(text: string) {
   return [{ type: "text", text, text_elements: [] }];
 }
 
+export function sessionMode(session: ThreadSession | null): CollaborationMode {
+  return session?.collaborationMode?.mode ?? "default";
+}
+
 export function turnParams(session: ThreadSession, mode: CollaborationMode, text: string) {
   const params: JsonObject = { threadId: session.thread.id, input: textInput(text) };
-  if (session.model && mode !== (session.collaborationMode?.mode ?? "default")) {
+  if (session.model && mode !== sessionMode(session)) {
     params.collaborationMode = {
       mode, settings: {
         model: session.model, reasoning_effort: session.reasoningEffort ?? null, developer_instructions: null,

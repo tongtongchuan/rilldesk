@@ -3,6 +3,7 @@
 @import "./conversation/layout.css";
 @import "./conversation/transcript.css";
 @import "./conversation/markdown.css";
+@import "./ui/activity-disclosure.css";
 @import "./conversation/activity.css";
 @import "./conversation/composer.css";
 @import "./requests/requests.css";

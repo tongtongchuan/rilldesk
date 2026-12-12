@@ -25,6 +25,14 @@ export class Reviews {
     private readonly onOutput: () => void,
   ) {}
 
+  waitingFor = $derived.by(() => {
+    const current = this.getTurnId();
+    if (!current) return null;
+    if (this.questionRequests.some(({ blocking, turnId }) => blocking && turnId === current)) return "question";
+    if (this.approvals.some(({ status, turnId }) => status === "pending" && turnId === current)) return "approval";
+    return null;
+  });
+
   reset() {
     this.approvals = [];
     this.submittedQuestionId = "";
